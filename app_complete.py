@@ -36,6 +36,7 @@ st.markdown("""<style>
 [data-testid="stLayoutWrapper"]:has(>.st-key-home_link){height:0!important;margin-bottom:-1rem;overflow:visible;z-index:5}
 .st-key-home_link{height:34px!important;align-items:flex-end}
 [data-testid="stLayoutWrapper"]:has(>.st-key-home_link){pointer-events:none}
+[class*="st-key-card_sum"]{border-top:0!important}
 .st-key-home_link a{min-height:34px;padding:2px 12px;pointer-events:auto}
 @media(max-width:640px){[data-testid="stLayoutWrapper"]:has(>.st-key-home_link){height:34px!important;margin-bottom:-.7rem}}
 [class*="st-key-card_"]:has(button:active){background:#94a3b822}
@@ -644,7 +645,7 @@ def edit_stocks():
         elif what == "투자금액":
             money = load_money()
             accs = sorted({x["acc"] for x in rows} | set(money))
-            st.caption("3000만, 1억 6천만처럼 적어도 돼요. 적힌 금액 뒤에 +200만이나 -50만을 붙이면 저절로 계산돼요. 총 매입과 추정자산은 적지 않아도 돼요.")
+            st.caption("3000만, 1억 6천만처럼 적어도 돼요. 적힌 금액 뒤에 +200만이나 -50만을 붙이면 저절로 계산돼요. 총 매입, 총 평가, 추정자산은 저절로 계산돼요.")
             with st.form(f"money_{no}", border=False):
                 typed = {}
                 for a in accs:
@@ -942,6 +943,9 @@ def principal(rows, money):
     put = [money.get(a, [0, 0, 0]) for a in {r["acc"] for r in rows}]
     return sum(v[0] for v in put), sum(v[1] for v in put), sum(v[2] for v in put), sum(not v[0] for v in put)
 
+def fold_sum():
+    st.session_state["sum_fold"] = not st.session_state.get("sum_fold", False)
+
 def pick_chart(i):
     st.session_state["my_chart"] = None if st.session_state.get("my_chart") == i else i
 
@@ -986,21 +990,28 @@ def show_live():
     profit = value - cost
     if ok:
         prev = value - today
-        st.markdown("<div style='display:flex;gap:6px'>"
-                    + box("평가금액", f"{value:,.0f}원", f"<span style='color:#94a3b8'>{len(ok)}종목</span>")
-                    + box("평가손익", f"{profit:+,.0f}원", f"{profit / cost * 100:+.2f}%", profit)
-                    + box("오늘 변동", f"{today:+,.0f}원", f"{today / prev * 100:+.2f}%" if prev else "", today)
-                    + "</div>", unsafe_allow_html=True)
         base, extra, cash, empty = principal(rows, money)
-        note = "위 고치기에서 적기" if not base else f"{empty}개 계좌 미입력" if empty else "처음 넣은 돈"
-        st.markdown("<div style='display:flex;gap:6px;margin-top:6px'>"
-                    + box("투자금액", f"{base:,.0f}원" if base else "미입력", note)
-                    + box("추가 투입금액", f"{extra:,.0f}원", f"합계 {base + extra:,.0f}" if base else "더 넣은 돈")
-                    + box("총 매입", f"{cost:,.0f}원", f"넣은 돈의 {cost / (base + extra) * 100:,.1f}%" if base and not empty else "주식 산 돈")
-                    + "</div><div style='display:flex;gap:6px;margin-top:6px'>"
-                    + box("예수금", f"{cash:,.0f}원", "계좌에 남은 현금" if cash else "위 고치기에서 적기")
-                    + box("추정자산", f"{cost + cash:,.0f}원", "총 매입 + 예수금")
-                    + "</div>", unsafe_allow_html=True)
+        put = f"{base + extra:,.0f}" if base + extra else "미입력"
+        note = " · ".join(([f"추가 {extra:,.0f} 포함"] if extra else []) + ([f"{empty}개 계좌 미입력"] if empty and base + extra else []))
+        folded = st.session_state.get("sum_fold", False)
+        def cell(label, value, sub="", v=0):
+            return (f"<div style='flex:1 1 0;min-width:0;padding:9px 12px'><div style='display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:0 8px'>"
+                    f"<span style='font-size:15px;opacity:.75;white-space:nowrap'>{label}</span>"
+                    f"<b style='font-size:clamp(16px,4.4vw,21px);margin-left:auto;white-space:nowrap;color:{color(v) if v else 'inherit'}'>{value}</b></div>"
+                    f"<div style='font-size:12px;text-align:right;min-height:18px;color:{color(v)}'>{sub}</div></div>")
+        def pair(x, y):
+            return f"<div style='display:flex;border-top:1px solid #94a3b833'>{x}<div style='width:1px;background:#94a3b833'></div>{y}</div>"
+        table = "" if folded else (
+            pair(cell("총 매입", f"{cost:,.0f}"), cell("총 평가", f"{value:,.0f}", f"{len(ok)}종목"))
+            + pair(cell("투자금액", put, note), cell("추정자산", f"{value + cash:,.0f}", "총 평가 + 예수금"))
+            + pair(cell("예수금", f"{cash:,.0f}"), cell("오늘의 변동", f"{today:+,.0f}", f"{today / prev * 100:+.2f}%" if prev else "", today)))
+        with keyed("card_sum"):
+            st.markdown("<div style='border:1px solid #94a3b855;border-radius:12px;overflow:hidden'>"
+                        "<div style='display:flex;align-items:baseline;gap:10px;padding:12px'><b style='font-size:17px;white-space:nowrap'>총 손익</b>"
+                        f"<b style='font-size:clamp(20px,6vw,28px);margin-left:auto;white-space:nowrap;color:{color(profit)}'>{profit:+,.0f}원</b>"
+                        f"<span style='font-size:clamp(14px,4vw,18px);white-space:nowrap;color:{color(profit)}'>{profit / cost * 100:+.2f}%</span>"
+                        f"<span style='opacity:.6'>{'﹀' if folded else '︿'}</span></div>{table}</div>", unsafe_allow_html=True)
+            st.button("합계 접기", key="sum_go", on_click=fold_sum)
     groups = {}
     for r in rows:
         groups.setdefault(r[by], []).append(r)
@@ -1012,14 +1023,13 @@ def show_live():
             title = last if by == "broker" else f"{r['broker']} {acc_label(last)}"
             good, c, v, _ = totals(groups[last])
             gain = v - c
-            base, extra, cash, empty = principal(groups[last], money)
-            base = (f"{base:,.0f}원" + (f" ({empty}개 계좌 미입력)" if empty else "")) if base else "미입력"
-            base += f" · 추가 {extra:,.0f}원" if extra else ""
+            base, extra, cash, _ = principal(groups[last], money)
+            line = "<div style='flex-basis:100%;display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 10px;font-size:13px;opacity:.8'><span>{}</span><span>{}</span></div>"
+            more = (line.format(f"투자금액 {base + extra:,.0f}원" if base + extra else "투자금액 미입력", f"총 매입 {c:,.0f}원")
+                    + line.format(f"예수금 {cash:,.0f}원", f"추정자산 {v + cash:,.0f}원")) if len(groups) > 1 else ""
             st.markdown(f"<div style='display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 10px;background:#94a3b822;border-radius:10px;padding:8px 10px;margin-top:6px'>"
                         f"<b style='font-size:16px'>🏦 {html.escape(title)}</b><span style='font-size:15px;margin-left:auto'>{v:,.0f}원 "
-                        f"<b style='color:{color(gain)}'>{gain:+,.0f}원{f' ({gain / c * 100:+.1f}%)' if c else ''}</b></span>"
-                        f"<div style='flex-basis:100%;display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 10px;font-size:13px;opacity:.8'><span>투자금액 {base}</span><span>총 매입 {c:,.0f}원</span></div>"
-                        f"<div style='flex-basis:100%;display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 10px;font-size:13px;opacity:.8'><span>예수금 {cash:,.0f}원</span><b>추정자산 {c + cash:,.0f}원</b></div></div>", unsafe_allow_html=True)
+                        f"<b style='color:{color(gain)}'>{gain:+,.0f}원{f' ({gain / c * 100:+.1f}%)' if c else ''}</b></span>{more}</div>", unsafe_allow_html=True)
         name = html.escape(r["name"])
         info = f"{r['qty']:,.0f}주, 평균 {r['avg']:,.0f}원" + (f", {html.escape(acc_label(r['account']))}" if by == "broker" else "")
         if r["p"]:
