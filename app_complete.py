@@ -536,7 +536,11 @@ def edit_stocks():
                 c1, c2 = st.columns(2)
                 qty = c1.number_input("수량 (주)", min_value=0, value=None, step=1, placeholder="예: 10")
                 avg = c2.number_input("산 가격 (원)", min_value=0, value=None, step=1, placeholder="예: 70000")
-                acc = st.text_input("증권사와 계좌", placeholder="예: 키움증권 일반")
+                known = sorted({x["acc"] for x in rows if x["acc"]})
+                try:
+                    acc = st.selectbox("증권사와 계좌", known, index=None, accept_new_options=True, placeholder="고르거나 새로 적어요. 예: 키움증권 ISA") or ""
+                except TypeError:
+                    acc = st.text_input("증권사와 계좌", placeholder="예: 키움증권 일반")
                 go = st.form_submit_button("추가하기", type="primary", use_container_width=True)
             st.caption("같은 계좌에 이미 있는 종목이면 수량을 더하고 평균 매수가를 다시 계산해요.")
             if go:
@@ -620,7 +624,7 @@ def chart_data(code):
     """일봉과 지표. 1분에 한 번만 다시 받음"""
     client = get_kis_client()
     rows = client.get_daily_chart(code) if client.authenticate() else None
-    if not rows or len(rows) < 30:
+    if not rows or len(rows) < 2:
         return None, None
     df = pd.DataFrame(rows)
     close = df["close"].to_numpy()
@@ -661,7 +665,7 @@ def draw_chart(row, where="my"):
     if near:  # 내 평균 매수가가 화면 안에 있을 때만 표시
         layers.append(alt.Chart(pd.DataFrame({"v": [row["avg"]]})).mark_rule(color="#a855f7", strokeDash=[6, 4], strokeWidth=1.8).encode(y="v:Q"))
     name = html.escape(row["name"])
-    st.markdown(f"<div style='font-size:14px;margin-top:4px;padding-bottom:18px'><b>{name}</b> 일봉 60일"
+    st.markdown(f"<div style='font-size:14px;margin-top:4px;padding-bottom:18px'><b>{name}</b> 일봉 {n}일"
                 f" <span style='color:#1fa971'>━ BB3 하단</span> <span style='color:#f59e0b'>━ 5일선</span>"
                 f" <span style='color:#94a3b8'>━ 20일선</span>" + (" <span style='color:#a855f7'>┅ 내 평균</span>" if near else "") + "</div>",
                 unsafe_allow_html=True)
@@ -669,6 +673,9 @@ def draw_chart(row, where="my"):
     st.altair_chart(alt.layer(*layers).properties(height=270, width="container"), key=f"p_{k}")
     st.altair_chart(base.mark_bar(size=4).encode(x=x(False), y=alt.Y("vol:Q", title=None, axis=alt.Axis(tickCount=2, minExtent=54, maxExtent=54, gridOpacity=.25, labelExpr="datum.value ? format(datum.value/10000, ',.0f')+'만' : '0'")), color=candle,
                     tooltip=[alt.Tooltip("day:N", title="날짜"), alt.Tooltip("vol:Q", title="거래량", format=",.0f")]).properties(height=70, width="container"), key=f"v_{k}")
+    if sig is None or df["signal"].isna().all():
+        st.caption(f"상장한 지 얼마 안 돼 가격이 {n}일 치뿐이에요. BB3와 MACD는 30일이 넘어야 계산돼서 캔들과 거래량만 보여요.")
+        return
     macd_y = lambda f: y(f, ",.0f", True, 3)
     st.altair_chart(alt.layer(
         base.mark_bar(size=4, opacity=.5).encode(x=x(True), y=macd_y("hist:Q"), color=alt.condition("datum.hist >= 0", alt.value(red), alt.value(blue))),
@@ -822,6 +829,18 @@ def amount_tab():
         if rows:
             csv_button("거래대금", rows, BASE_COLS)
 
+def broker_of(acc):
+    """'키움증권 1' -> '키움증권'"""
+    part = str(acc).split()
+    if not part:
+        return "미기재"
+    return part[0] + "증권" if len(part) > 1 and part[1] == "증권" else part[0]
+
+def totals(rows):
+    ok = [r for r in rows if r["p"]]
+    return (ok, sum(r["qty"] * r["avg"] for r in ok), sum(r["qty"] * r["p"]["price"] for r in ok),
+            sum(r["qty"] * r["p"]["diff"] for r in ok))
+
 def pick_chart(i):
     st.session_state["my_chart"] = None if st.session_state.get("my_chart") == i else i
 
@@ -844,10 +863,21 @@ def show_live():
         return
     for r in rows:
         r["p"] = prices.get(r["code"])
-    ok = [r for r in rows if r["p"]]
-    cost = sum(r["qty"] * r["avg"] for r in ok)
-    value = sum(r["qty"] * r["p"]["price"] for r in ok)
-    today = sum(r["qty"] * r["p"]["diff"] for r in ok)
+    for i, r in enumerate(rows):
+        r["i"] = i
+        r["broker"] = broker_of(r["acc"])
+    # 증권사 고르기, 한 증권사에 계좌가 여럿이면 계좌도 고르기
+    brokers = sorted({r["broker"] for r in rows})
+    if len(brokers) > 1:
+        pick = st.pills("증권사", ["전체"] + brokers, default="전체", key="pick_broker", label_visibility="collapsed")
+        if pick in brokers:
+            rows = [r for r in rows if r["broker"] == pick]
+    accs = sorted({r["acc"] for r in rows})
+    if len(accs) > 1 and len({r["broker"] for r in rows}) == 1:
+        pick = st.pills("계좌", ["모든 계좌"] + accs, default="모든 계좌", key="pick_acc", label_visibility="collapsed")
+        if pick in accs:
+            rows = [r for r in rows if r["acc"] == pick]
+    ok, cost, value, today = totals(rows)
     profit = value - cost
     if ok:
         prev = value - today
@@ -856,11 +886,21 @@ def show_live():
                     + box("평가손익", f"{profit:+,.0f}원", f"{profit / cost * 100:+.2f}%", profit)
                     + box("오늘 변동", f"{today:+,.0f}원", f"{today / prev * 100:+.2f}%" if prev else "", today)
                     + "</div>", unsafe_allow_html=True)
-    for i, r in enumerate(rows):
-        r["i"] = i
-    for r in sorted(rows, key=lambda r: -(r["qty"] * r["p"]["price"] if r["p"] else 0)):
+    groups = {}
+    for r in rows:
+        groups.setdefault(r["acc"], []).append(r)
+    order = sorted(groups, key=lambda a: -totals(groups[a])[2])
+    last = None
+    for r in [x for a in order for x in sorted(groups[a], key=lambda r: -(r["qty"] * r["p"]["price"] if r["p"] else 0))]:
+        if r["acc"] != last:  # 계좌마다 제목과 소계
+            last = r["acc"]
+            good, c, v, _ = totals(groups[last])
+            gain = v - c
+            st.markdown(f"<div style='display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 10px;background:#94a3b822;border-radius:10px;padding:8px 10px;margin-top:6px'>"
+                        f"<b style='font-size:16px'>🏦 {html.escape(last) or '계좌 미기재'}</b><span style='font-size:15px;margin-left:auto'>{v:,.0f}원 "
+                        f"<b style='color:{color(gain)}'>{gain:+,.0f}원{f' ({gain / c * 100:+.1f}%)' if c else ''}</b></span></div>", unsafe_allow_html=True)
         name = html.escape(r["name"])
-        info = f"{r['qty']:,.0f}주, 평균 {r['avg']:,.0f}원" + (f", {html.escape(r['acc'])}" if r["acc"] else "")
+        info = f"{r['qty']:,.0f}주, 평균 {r['avg']:,.0f}원"
         if r["p"]:
             p, g = r["p"], (r["p"]["price"] - r["avg"]) * r["qty"]
             right = (f"<div style='font-size:20px;font-weight:700'>{p['price']:,.0f}원 "
