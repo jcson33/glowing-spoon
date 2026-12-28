@@ -15,6 +15,7 @@ import html
 import io
 import threading
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
 from datetime import datetime as dt
 
@@ -29,6 +30,8 @@ st.markdown("""<style>
 [data-testid="stMainBlockContainer"],.block-container{padding:3.4rem 1rem 5rem;max-width:900px}
 [data-testid="stElementToolbar"]:has(+ * .vega-embed),[class*="st-key-chart_"] [data-testid="stElementToolbar"]{display:none}
 [class*="st-key-chart_"]{gap:.2rem}
+[data-stale="true"],[data-stale="true"] *{transition:none!important}
+[data-stale="true"]{opacity:1!important}
 [class*="st-key-card_"]{scroll-margin-top:70px;position:relative;border-top:1px solid #94a3b855}
 [class*="st-key-card_"] [data-testid="stElementContainer"]:has(.stButton),[class*="st-key-card_"] .stElementContainer:has(.stButton){position:absolute!important;inset:0;z-index:2;width:100%!important;height:100%}
 [class*="st-key-card_"] .stButton,[class*="st-key-card_"] .stButton>*{height:100%;width:100%}
@@ -704,17 +707,52 @@ def edit_stocks():
         if st.session_state.get("undo") is not None and st.button("↩️ 방금 바꾼 것 되돌리기", key="undo_go"):
             store(st.session_state["undo"], "되돌렸어요.")
 
-@st.cache_data(ttl=4, show_spinner=False)
-def live_prices(codes):
-    """여러 화면을 열어도 4초에 한 번만 조회"""
-    client = get_kis_client()
-    if not client.authenticate():
-        return None
-    out = {}
-    for code in codes:
-        out[code] = client.get_price(code)
+@st.cache_resource
+def price_box():
+    return {"data": {}, "seen": set(), "busy": False, "tried": 0.0, "lock": threading.Lock()}
+
+def fetch_prices(client, codes, box):
+    """시세를 받아 box에 {코드: (시세, 받은 시각)}으로 넣음. 3종목씩 한꺼번에"""
+    def one(code):
+        price = client.get_price(code)
+        if price:
+            box["data"][code] = (price, time.time())
         time.sleep(0.06)
-    return out
+        return price
+    with ThreadPoolExecutor(3) as pool:
+        failed = [c for c, v in zip(codes, pool.map(one, codes)) if not v]
+    for code in failed[:5]:  # 실패한 종목만 한 번 더
+        time.sleep(0.2)
+        one(code)
+
+def live_prices(codes):
+    """가지고 있는 시세를 바로 돌려주고 새 시세는 뒤에서 받음. 화면이 기다리지 않게.
+    90초 넘은 시세는 쓰지 않고 새로 받을 때까지 기다림. 여러 화면을 열어도 4초에 한 번만 조회"""
+    client, box = get_kis_client(), price_box()
+    fresh = lambda: {c: box["data"][c] for c in codes if c in box["data"] and time.time() - box["data"][c][1] < 90}
+    have = fresh()
+    # 처음 보는 종목이거나 쓸 시세가 하나도 없을 때만 기다림
+    missing = [c for c in codes if c not in have and (not have or c not in box["seen"])]
+    if missing:
+        if not client.authenticate():
+            return None
+        box["tried"] = time.time()
+        fetch_prices(client, missing, box)
+        box["seen"].update(missing)
+        have = fresh()
+    with box["lock"]:
+        start = not box["busy"] and time.time() - box["tried"] > 4
+        if start:
+            box["busy"], box["tried"] = True, time.time()
+    if start:
+        def work():
+            try:
+                if client.authenticate():
+                    fetch_prices(client, codes, box)
+            finally:
+                box["busy"] = False
+        threading.Thread(target=work, daemon=True).start()
+    return have
 
 def market_open():
     now = dt.now(KST)
@@ -991,8 +1029,9 @@ def show_live():
         st.error("한국투자증권 인증에 실패했어요. 1분 뒤 저절로 다시 시도해요. 계속되면 APP_KEY와 APP_SECRET을 확인해 주세요.")
         time.sleep(1)
         return
+    got = max((t for _, t in prices.values()), default=time.time())  # 시세를 받은 시각
     for r in rows:
-        r["p"] = prices.get(r["code"])
+        r["p"] = prices.get(r["code"], (None, 0))[0]
     for i, r in enumerate(rows):
         r["i"] = i
         r["broker"], r["account"] = split_acc(r["acc"])
@@ -1088,7 +1127,7 @@ def show_live():
             with area:
                 draw_chart(r)
     miss = len(rows) - len(ok)
-    st.caption(f"{dt.now(KST):%m월 %d일 %H:%M:%S} 기준, " + ("5초마다 새로 고침" if market_open() else "장이 닫혀 1분마다 새로 고침")
+    st.caption(f"{dt.fromtimestamp(got, KST):%m월 %d일 %H:%M:%S} 기준, " + ("5초마다 새로 고침" if market_open() else "장이 닫혀 1분마다 새로 고침")
                + (f", 시세가 없는 {miss}종목은 합계에서 뺐어요" if miss else "") + ". 수수료와 세금은 빼지 않은 금액이에요.")
 
 @st.cache_resource
