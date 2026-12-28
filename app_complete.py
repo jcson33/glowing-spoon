@@ -83,6 +83,21 @@ def calc_macd(closes):
 # ═══════════════════════════════════════════════════════════
 #   KIS API 클라이언트
 # ═══════════════════════════════════════════════════════════
+# 순위 조회를 나누는 가격대
+BANDS = [(0, 1999), (2000, 4999), (5000, 9999), (10000, 19999), (20000, 49999), (50000, 99999), (100000, 9999999)]
+FUNDS = ("KODEX", "TIGER", "KBSTAR", "RISE", "ACE ", "SOL ", "HANARO", "ARIRANG", "PLUS ", "KOSEF", "KIWOOM ", "TIMEFOLIO",
+         "TIME ", "WON ", "1Q ", "BNK ", "FOCUS ", "히어로즈", "마이티", "에셋플러스", "KoAct", "UNICORN", "파워 ", "TREX", "VITA ", "ITF ")
+
+def is_fund(name):
+    """ETF, ETN, 스팩은 뺌"""
+    return name.startswith(FUNDS) or name.endswith("ETN") or " ETN" in name or "스팩" in name
+
+def num(v):
+    try:
+        return float(v or 0)
+    except ValueError:
+        return 0.0
+
 @st.cache_resource
 def get_kis_client():
     return KISClient({"APP_KEY": APP_KEY, "APP_SECRET": APP_SECRET, "BASE_URL": BASE_URL})
@@ -92,6 +107,7 @@ class KISClient:
         self.cfg = cfg
         self.token = None
         self.token_time = 0
+        self.last_error = ""
         self.lock = threading.Lock()
 
     def authenticate(self):
@@ -119,48 +135,86 @@ class KISClient:
             pass
         return False
 
-    def get_top_volume_stocks(self, market="ALL", count=100):
-        stocks = []
-        try:
-            markets = [("0001", "코스피"), ("1001", "코스닥")]
-            seen = set()
-            
-            for mcode, mname in markets:
-                if len(stocks) >= count:
-                    break
-                url = f"{self.cfg['BASE_URL']}/uapi/domestic-stock/v1/quotations/volume-rank"
-                headers = {
-                    "content-type": "application/json; charset=utf-8",
-                    "authorization": f"Bearer {self.token}",
-                    "appkey": self.cfg["APP_KEY"],
-                    "appsecret": self.cfg["APP_SECRET"],
-                    "tr_id": "FHPST01710000",
-                    "custtype": "P",
-                }
-                params = {
-                    "FID_COND_MRKT_DIV_CODE": "J",
-                    "FID_COND_SCR_DIV_CODE": "20171",
-                    "FID_INPUT_ISCD": mcode,
-                    "FID_DIV_CLS_CODE": "0",
-                    "FID_BLNG_CLS_CODE": "3",
-                    "FID_TRGT_CLS_CODE": "111111111",
-                    "FID_TRGT_EXLS_CLS_CODE": "0000000000",
-                }
-                
-                r = requests.get(url, headers=headers, params=params, timeout=10)
-                if r.status_code == 200:
-                    data = r.json()
-                    for row in data.get("output", []):
-                        code = row.get("mksc_shrn_iscd")
-                        name = row.get("hts_kor_isnm")
-                        if code and name and code not in seen:
-                            seen.add(code)
-                            stocks.append((code, name))
-                time.sleep(0.3)
-        except:
-            pass
-        
-        return stocks[:count]
+    def _rank(self, path, tr_id, params):
+        """순위 조회 한 번. 한 번에 30종목까지만 옴"""
+        headers = {
+            "content-type": "application/json; charset=utf-8",
+            "authorization": f"Bearer {self.token}",
+            "appkey": self.cfg["APP_KEY"],
+            "appsecret": self.cfg["APP_SECRET"],
+            "tr_id": tr_id,
+            "custtype": "P",
+        }
+        for _ in range(3):
+            try:
+                res = requests.get(self.cfg["BASE_URL"] + path, headers=headers, params=params, timeout=10)
+                data = res.json()
+            except (requests.RequestException, ValueError):
+                self.last_error = "한국투자증권 서버에 연결하지 못했어요."
+                time.sleep(0.5)
+                continue
+            if data.get("rt_cd") == "0":
+                rows = []
+                for x in data.get("output") or []:
+                    code = x.get("mksc_shrn_iscd") or x.get("stck_shrn_iscd")
+                    name = (x.get("hts_kor_isnm") or "").strip()
+                    if code and name and not is_fund(name):
+                        price, vol = num(x.get("stck_prpr")), num(x.get("acml_vol"))
+                        rows.append({"code": code, "name": name, "price": price, "pct": num(x.get("prdy_ctrt")), "vol": vol,
+                                     "amount": num(x.get("acml_tr_pbmn")) or price * vol, "exact": bool(x.get("acml_tr_pbmn"))})
+                time.sleep(0.08)
+                return rows, len(data.get("output") or [])
+            self.last_error = str(data.get("msg1") or "조회에 실패했어요.").strip()
+            if data.get("msg_cd") in ("EGW00121", "EGW00123"):
+                self.token = None
+                break
+            time.sleep(0.6)  # 호출이 너무 잦을 때 잠시 쉼
+        return [], 0
+
+    def by_amount(self, tick=None):
+        """거래대금 상위: 코스피, 코스닥을 가격대별로 나눠 많은 종목을 모음"""
+        self.last_error = ""
+        found, jobs, done = {}, [(m, lo, hi, 0) for m in ("0001", "1001") for lo, hi in BANDS], 0
+        while jobs:
+            m, lo, hi, depth = jobs.pop(0)
+            rows, count = self._rank("/uapi/domestic-stock/v1/quotations/volume-rank", "FHPST01710000", {
+                "FID_COND_MRKT_DIV_CODE": "J", "FID_COND_SCR_DIV_CODE": "20171", "FID_INPUT_ISCD": m,
+                "FID_DIV_CLS_CODE": "0", "FID_BLNG_CLS_CODE": "3", "FID_TRGT_CLS_CODE": "111111111",
+                "FID_TRGT_EXLS_CLS_CODE": "0000001101", "FID_INPUT_PRICE_1": str(lo), "FID_INPUT_PRICE_2": str(hi),
+                "FID_VOL_CNT": "", "FID_INPUT_DATE_1": ""})
+            for x in rows:
+                found[x["code"]] = x
+            # 30종목이 모두 100억을 넘으면 그 아래에 더 있을 수 있으므로 가격대를 나눠 다시 조회
+            if count >= 30 and rows and min(x["amount"] for x in rows) >= 1e10 and depth < 4 and hi - lo > 10:
+                mid = int((max(lo, 1) * hi) ** 0.5)
+                jobs += [(m, lo, mid, depth + 1), (m, mid + 1, hi, depth + 1)]
+            done += 1
+            if tick:
+                tick(done / (done + len(jobs)))
+        return sorted(found.values(), key=lambda x: -x["amount"])
+
+    def by_gain(self, threshold, tick=None):
+        """등락률 상위: 한 가격대가 30종목으로 꽉 차면 더 잘게 나눠 다시 조회"""
+        self.last_error = ""
+        found, jobs, done = {}, [(m, lo, hi, 0) for m in ("0001", "1001") for lo, hi in BANDS], 0
+        while jobs:
+            m, lo, hi, depth = jobs.pop(0)
+            rows, count = self._rank("/uapi/domestic-stock/v1/ranking/fluctuation", "FHPST01700000", {
+                "fid_cond_mrkt_div_code": "J", "fid_cond_scr_div_code": "20170", "fid_input_iscd": m,
+                "fid_rank_sort_cls_code": "0", "fid_input_cnt_1": "0", "fid_prc_cls_code": "1",
+                "fid_input_price_1": str(lo), "fid_input_price_2": str(hi), "fid_vol_cnt": "",
+                "fid_trgt_cls_code": "0", "fid_trgt_exls_cls_code": "0", "fid_div_cls_code": "0",
+                "fid_rsfl_rate1": "", "fid_rsfl_rate2": ""})
+            for x in rows:
+                if x["pct"] >= threshold:
+                    found[x["code"]] = x
+            if count >= 30 and rows and min(x["pct"] for x in rows) >= threshold and depth < 4 and hi - lo > 10:
+                mid = int((max(lo, 1) * hi) ** 0.5)
+                jobs += [(m, lo, mid, depth + 1), (m, mid + 1, hi, depth + 1)]
+            done += 1
+            if tick:
+                tick(done / (done + len(jobs)))
+        return found
 
     def get_price(self, code):
         """현재가 한 종목. 통합 시세(UN)를 먼저 보고, 안 되면 한국거래소(J) 시세"""
@@ -291,68 +345,8 @@ def check_bb3_macd(data):
         "bb3_touch": bb3_touch,
         "macd_state": macd_state,
         "close": closes[-1],
+        "gap": (closes[-1] / lower[-1] - 1) * 100 if lower[-1] > 0 else None,
     }
-
-def analyze_gainers(client, stocks, threshold=15.0):
-    gainers = []
-    progress_bar = st.progress(0)
-    status_text = st.empty()
-    
-    for idx, (code, name) in enumerate(stocks):
-        status_text.text(f"분석 중... {idx+1}/{len(stocks)}")
-        progress_bar.progress((idx + 1) / len(stocks))
-        
-        chart = client.get_daily_chart(code)
-        daily = calc_daily_gain(chart)
-        
-        if daily and daily["gain_pct"] >= threshold:
-            avg_price = (daily["high"] + daily["low"]) / 2
-            trade_amount = avg_price * daily["vol"] / 100_000_000
-            high_low_range = (daily["high"] - daily["low"]) / daily["low"] * 100 if daily["low"] > 0 else 0
-            
-            gainers.append({
-                "종목명": name,
-                "코드": code,
-                "상승률(%)": round(daily["gain_pct"], 2),
-                "현재가": int(daily["close"]),
-                "거래대금(억)": round(trade_amount, 1),
-                "고저폭(%)": round(high_low_range, 2),
-            })
-        
-        time.sleep(0.1)
-    
-    progress_bar.empty()
-    status_text.empty()
-    
-    return pd.DataFrame(gainers).sort_values("상승률(%)", ascending=False)
-
-def analyze_bb3_macd(client, stocks):
-    results = []
-    progress_bar = st.progress(0)
-    status_text = st.empty()
-    
-    for idx, (code, name) in enumerate(stocks):
-        status_text.text(f"분석 중... {idx+1}/{len(stocks)}")
-        progress_bar.progress((idx + 1) / len(stocks))
-        
-        chart = client.get_daily_chart(code)
-        result = check_bb3_macd(chart)
-        
-        if result and (result["bb3_touch"] or "골든" in result["macd_state"]):
-            results.append({
-                "종목명": name,
-                "코드": code,
-                "현재가": int(result["close"]),
-                "BB3": "✅ 터치" if result["bb3_touch"] else "대기",
-                "MACD": result["macd_state"],
-            })
-        
-        time.sleep(0.1)
-    
-    progress_bar.empty()
-    status_text.empty()
-    
-    return pd.DataFrame(results)
 
 # ═══════════════════════════════════════════════════════════
 #   내 종목 실시간
@@ -366,7 +360,7 @@ HOME_URL = str(st.secrets.get("HOME_URL", "https://claude.ai/artifact/2B7nz4jjvs
 def load_codes():
     """한국투자증권이 공개하는 종목코드 파일로 종목명 -> 코드 표를 만듦"""
     codes = {}
-    for market, tail in (("kospi", 228), ("kosdaq", 222)):
+    for market, tail in (("kospi", 227), ("kosdaq", 221)):
         r = requests.get(f"https://new.real.download.dws.co.kr/common/master/{market}_code.mst.zip", timeout=20)
         r.raise_for_status()
         with zipfile.ZipFile(io.BytesIO(r.content)) as z:
@@ -444,7 +438,7 @@ def chart_data(code):
     df["up"] = df["close"] >= df["open"]
     return df.tail(60).reset_index(drop=True), check_bb3_macd(rows)
 
-def draw_chart(row):
+def draw_chart(row, where="my"):
     df, sig = chart_data(row["code"])
     if df is None:
         st.info("차트를 불러오지 못했어요. 잠시 뒤 종목을 다시 눌러 주세요.")
@@ -469,7 +463,7 @@ def draw_chart(row):
               base.mark_rule(strokeWidth=1.2).encode(x=x(True), y=y("low:Q"), y2="high:Q", color=candle, tooltip=tip),
               base.mark_bar(size=4).encode(x=x(True), y=y("open:Q"), y2="close:Q", color=candle, tooltip=tip)]
     low, high = np.nanmin(df[["low", "lower"]].to_numpy()), np.nanmax(df[["high", "upper"]].to_numpy())
-    near = low <= row["avg"] <= high
+    near = bool(row.get("avg")) and low <= row["avg"] <= high
     if near:  # 내 평균 매수가가 화면 안에 있을 때만 표시
         layers.append(alt.Chart(pd.DataFrame({"v": [row["avg"]]})).mark_rule(color="#a855f7", strokeDash=[6, 4], strokeWidth=1.8).encode(y="v:Q"))
     name = html.escape(row["name"])
@@ -477,7 +471,7 @@ def draw_chart(row):
                 f" <span style='color:#1fa971'>━ BB3 하단</span> <span style='color:#f59e0b'>━ 5일선</span>"
                 f" <span style='color:#94a3b8'>━ 20일선</span>" + (" <span style='color:#a855f7'>┅ 내 평균</span>" if near else "") + "</div>",
                 unsafe_allow_html=True)
-    k = row["code"]
+    k = f"{where}_{row['code']}"
     st.altair_chart(alt.layer(*layers).properties(height=270, width="container"), key=f"p_{k}")
     st.altair_chart(base.mark_bar(size=4).encode(x=x(False), y=alt.Y("vol:Q", title=None, axis=alt.Axis(tickCount=2, minExtent=54, maxExtent=54, gridOpacity=.25, labelExpr="datum.value ? format(datum.value/10000, ',.0f')+'만' : '0'")), color=candle,
                     tooltip=[alt.Tooltip("day:N", title="날짜"), alt.Tooltip("vol:Q", title="거래량", format=",.0f")]).properties(height=70, width="container"), key=f"v_{k}")
@@ -490,6 +484,149 @@ def draw_chart(row):
     st.caption(f"BB3 하단 {last['lower']:,.0f}원 ({'최근 5일 안에 닿음' if sig['bb3_touch'] else '닿지 않음'}), "
                f"5일선 {last['ma5']:,.0f}원 ({'위' if last['close'] >= last['ma5'] else '아래'}), MACD {sig['macd_state']}. "
                "위부터 가격, 거래량, MACD(주황)와 시그널(회색)이에요. 1분마다 바뀌어요.")
+
+def pick_result(where, code):
+    key = f"open_{where}"
+    st.session_state[key] = None if st.session_state.get(key) == code else code
+
+def won_amount(v):
+    return f"{v / 1e12:,.2f}조" if v >= 1e12 else f"{v / 1e8:,.0f}억"
+
+def result_cards(where, rows, limit=60):
+    """결과 목록. 누르면 차트가 펼쳐짐"""
+    for x in rows[:limit]:
+        opened = st.session_state.get(f"open_{where}") == x["code"]
+        with keyed(f"card_{where}_{x['code']}"):
+            st.markdown(f"<div style='display:flex;justify-content:space-between;gap:8px;padding:10px 2px'>"
+                        f"<div style='min-width:0'><div style='font-size:17px;font-weight:700'>{html.escape(x['name'])} <span style='font-size:13px;opacity:.6'>{'▲ 닫기' if opened else '📈'}</span></div>"
+                        f"<div style='font-size:13px;opacity:.75'>{html.escape(x['sub'])}</div></div>"
+                        f"<div style='text-align:right;white-space:nowrap'><div style='font-size:17px;font-weight:700'>{x['price']:,.0f}원</div>"
+                        f"<div style='font-size:14px;font-weight:600;color:{color(x['pct'])}'>{x['pct']:+.2f}%</div></div></div>", unsafe_allow_html=True)
+            st.button(f"{x['name']} 차트", key=f"pick_{where}_{x['code']}", on_click=pick_result, args=(where, x["code"]))
+        if opened:
+            with keyed(f"chart_{where}_{x['code']}"):
+                draw_chart(x, where)
+    if len(rows) > limit:
+        st.caption(f"위에서부터 {limit}종목만 보여요. 나머지 {len(rows) - limit}종목은 CSV에 있어요.")
+
+def keyed(key):
+    try:
+        return st.container(key=key)
+    except TypeError:  # 옛날 Streamlit
+        return st.container()
+
+def csv_button(where, rows, cols):
+    data = pd.DataFrame([{t: x.get(k) for k, t in cols} for x in rows]).to_csv(index=False).encode("utf-8-sig")
+    st.download_button("📥 CSV 다운로드", data, f"{where}_{dt.now(KST):%Y%m%d}.csv", "text/csv", key=f"csv_{where}")
+
+def ready_client():
+    client = get_kis_client()
+    if client.authenticate():
+        return client
+    st.error("한국투자증권 인증에 실패했어요. 1분 뒤에 다시 눌러 주세요.")
+    return None
+
+def nothing(client):
+    st.warning("순위를 받지 못했어요. " + (client.last_error or "장이 시작되기 전에는 순위가 비어 있을 수 있어요."))
+
+BASE_COLS = [("name", "종목명"), ("code", "코드"), ("price", "현재가"), ("pct", "등락률(%)"), ("amount", "거래대금(원)")]
+
+@st.fragment
+def gain_tab():
+    st.subheader("🚀 급등 종목")
+    threshold = st.slider("상승률 기준 (%)", 5, 29, 15, key="gain_min")
+    if st.button("📊 찾기", key="gain_go", type="primary"):
+        client = ready_client()
+        if client:
+            bar = st.progress(0.0, "전체 종목의 등락률을 확인하는 중...")
+            found = client.by_gain(threshold, lambda v: bar.progress(min(v, 1.0) * 0.6, "전체 종목의 등락률을 확인하는 중..."))
+            error = client.last_error
+            top = client.by_amount(lambda v: bar.progress(0.6 + v * 0.4, "거래대금을 확인하는 중..."))
+            bar.empty()
+            for x in top:  # 거래대금 순위에 있으면 정확한 값으로 바꿈
+                if x["pct"] >= threshold:
+                    found[x["code"]] = x
+            if not found and not top:
+                nothing(client)
+            else:
+                st.session_state["gain"] = {"rows": sorted(found.values(), key=lambda x: -x["pct"]), "min": threshold,
+                                            "time": f"{dt.now(KST):%m월 %d일 %H:%M}", "error": error}
+    got = st.session_state.get("gain")
+    if got:
+        rows = got["rows"]
+        st.markdown(f"**{got['min']}% 이상 오른 종목 {len(rows)}개** ({got['time']})")
+        if got["error"]:
+            st.caption(f"일부 조회가 실패해 빠진 종목이 있을 수 있어요: {got['error']}")
+        for x in rows:
+            x["sub"] = f"거래대금 {'' if x['exact'] else '약 '}{won_amount(x['amount'])}"
+        result_cards("gain", rows)
+        if rows:
+            csv_button("급등", rows, BASE_COLS)
+
+@st.fragment
+def bb3_tab():
+    st.subheader("📈 BB3 + MACD")
+    count = st.slider("조사 종목 수 (거래대금 순)", 50, 300, 150, 50, key="bb3_n")
+    st.caption(f"차트를 하나씩 받아서 {count}종목이면 {max(1, round(count * 0.35 / 60))}분쯤 걸려요. 끝날 때까지 화면을 닫지 마세요.")
+    if st.button("🔍 찾기", key="bb3_go", type="primary"):
+        client = ready_client()
+        if client:
+            bar = st.progress(0.0, "종목을 고르는 중...")
+            top = client.by_amount()[:count]
+            rows, fail = [], 0
+            for i, x in enumerate(top):
+                bar.progress((i + 1) / len(top), f"{x['name']} ({i + 1}/{len(top)})")
+                sig = check_bb3_macd(client.get_daily_chart(x["code"]))
+                if sig and sig["gap"] is not None:
+                    rows.append({**x, "bb3": bool(sig["bb3_touch"]), "gold": "골든" in sig["macd_state"], "macd": sig["macd_state"], "gap": sig["gap"]})
+                else:
+                    fail += 1
+                time.sleep(0.06)
+            bar.empty()
+            if not top:
+                nothing(client)
+            else:
+                st.session_state["bb3"] = {"rows": rows, "fail": fail, "time": f"{dt.now(KST):%m월 %d일 %H:%M}"}
+    got = st.session_state.get("bb3")
+    if got:
+        rows = got["rows"]
+        for x in rows:
+            x["sub"] = f"BB3 하단까지 {x['gap']:+.1f}%, MACD {x['macd'].replace(' ✅', '')}"
+        both = [x for x in rows if x["bb3"] and x["gold"]]
+        touch = sorted([x for x in rows if x["bb3"] and not x["gold"]], key=lambda x: x["gap"])
+        gold = [x for x in rows if x["gold"] and not x["bb3"]]
+        near = sorted([x for x in rows if not x["bb3"] and not x["gold"]], key=lambda x: x["gap"])[:10]
+        st.markdown(f"**{len(rows)}종목을 조사했어요** ({got['time']})" + (f", 상장한 지 얼마 안 됐거나 차트를 못 받은 {got['fail']}종목은 뺐어요" if got["fail"] else ""))
+        for name, part in (("⭐ 둘 다: BB3 터치 + 골든크로스", both), ("🟢 BB3 하단 터치 (최근 5일)", touch),
+                           ("🟠 MACD 골든크로스 (오늘)", gold), ("👀 BB3 하단에 가까운 10종목", near)):
+            st.markdown(f"##### {name}: {len(part)}개")
+            result_cards("bb3", part)
+        if rows:
+            csv_button("BB3MACD", rows, BASE_COLS + [("bb3", "BB3 터치"), ("macd", "MACD"), ("gap", "BB3 하단까지(%)")])
+
+@st.fragment
+def amount_tab():
+    st.subheader("💰 거래대금 상위")
+    low = st.slider("거래대금 기준 (억)", 100, 3000, 500, 100, key="amt_min")
+    if st.button("📊 찾기", key="amt_go", type="primary"):
+        client = ready_client()
+        if client:
+            bar = st.progress(0.0, "거래대금을 확인하는 중...")
+            top = client.by_amount(lambda v: bar.progress(min(v, 1.0), "거래대금을 확인하는 중..."))
+            bar.empty()
+            if top:
+                st.session_state["amt"] = {"rows": top, "time": f"{dt.now(KST):%m월 %d일 %H:%M}"}
+            else:
+                nothing(client)
+    got = st.session_state.get("amt")
+    if got:
+        rows = [x for x in got["rows"] if x["amount"] >= low * 1e8]
+        st.markdown(f"**{low:,}억 넘게 거래된 종목 {len(rows)}개** ({got['time']})")
+        for x in rows:
+            x["sub"] = f"거래대금 {won_amount(x['amount'])}"
+        result_cards("amt", rows)
+        if rows:
+            csv_button("거래대금", rows, BASE_COLS)
 
 def pick_chart(i):
     st.session_state["my_chart"] = None if st.session_state.get("my_chart") == i else i
@@ -593,96 +730,15 @@ if not APP_KEY or not APP_SECRET:
     st.error("⚠️ API 키가 설정되지 않았습니다!")
     st.info("Streamlit Cloud Secrets에 APP_KEY, APP_SECRET을 입력하세요.")
 else:
-    tab0, tab1, tab2, tab3 = st.tabs(["💼 내 종목", "🚀 15% 급등", "📈 BB3+MACD", "💰 거래대금"])
-    
-    st.sidebar.title("⚙️ 설정")
-    top_n = st.sidebar.slider("조사 종목 수", 50, 200, 100)
-    
+    tab0, tab1, tab2, tab3 = st.tabs(["💼 내 종목", "🚀 급등", "📈 BB3+MACD", "💰 거래대금"])
     with tab0:
         my_stocks_tab()
-
     with tab1:
-        st.header("🚀 15% 이상 급등 종목")
-        threshold = st.slider("상승률 기준 (%)", 10, 30, 15, key="tab1_slider")
-        
-        if st.button("📊 스캔 시작", key="tab1_scan"):
-            try:
-                client = get_kis_client()
-                if not client.authenticate():
-                    st.error("❌ 인증 실패")
-                else:
-                    st.success("✅ 인증 완료")
-                    stocks = client.get_top_volume_stocks("ALL", top_n)
-                    df = analyze_gainers(client, stocks, threshold)
-                    
-                    if len(df) > 0:
-                        col1, col2, col3 = st.columns(3)
-                        with col1:
-                            st.metric("🚀 종목 수", len(df))
-                        with col2:
-                            st.metric("⬆️ 최고", f"{df['상승률(%)'].max()}%")
-                        with col3:
-                            st.metric("💰 평균", f"{df['거래대금(억)'].mean():.0f}억")
-                        
-                        st.dataframe(df, use_container_width=True)
-                        
-                        csv = df.to_csv(index=False, encoding='utf-8-sig')
-                        st.download_button(
-                            label="📥 CSV 다운로드",
-                            data=csv,
-                            file_name=f"급등_{dt.now().strftime('%Y%m%d')}.csv",
-                            mime="text/csv",
-                            key="tab1_download"
-                        )
-                    else:
-                        st.warning(f"{threshold}% 이상 급등 종목 없음")
-            except Exception as e:
-                st.error(f"❌ {str(e)}")
-    
+        gain_tab()
     with tab2:
-        st.header("📈 BB3 + MACD 스크리닝")
-        st.write("볼린저밴드 3σ 하단 터치 + MACD 신호 동시 확인")
-        
-        if st.button("🔍 스크리닝 시작", key="tab2_scan"):
-            try:
-                client = get_kis_client()
-                if not client.authenticate():
-                    st.error("❌ 인증 실패")
-                else:
-                    st.success("✅ 인증 완료")
-                    stocks = client.get_top_volume_stocks("ALL", top_n)
-                    df = analyze_bb3_macd(client, stocks)
-                    
-                    if len(df) > 0:
-                        col1, col2 = st.columns(2)
-                        with col1:
-                            st.metric("🎯 신호 종목", len(df))
-                        with col2:
-                            bb3_count = (df["BB3"] == "✅ 터치").sum()
-                            st.metric("✅ BB3 터치", bb3_count)
-                        
-                        st.dataframe(df, use_container_width=True)
-                        
-                        csv = df.to_csv(index=False, encoding='utf-8-sig')
-                        st.download_button(
-                            label="📥 CSV 다운로드",
-                            data=csv,
-                            file_name=f"BB3MACD_{dt.now().strftime('%Y%m%d')}.csv",
-                            mime="text/csv",
-                            key="tab2_download"
-                        )
-                    else:
-                        st.warning("신호 종목 없음")
-            except Exception as e:
-                st.error(f"❌ {str(e)}")
-    
+        bb3_tab()
     with tab3:
-        st.header("💰 거래대금 분석")
-        min_trade = st.slider("거래대금 기준 (억)", 100, 1000, 500)
-        
-        if st.button("📊 분석 시작", key="tab3_scan"):
-            st.info("준비 중...")
-            st.write("거래대금 500억+ 종목을 보여줍니다.")
+        amount_tab()
 
 st.markdown("---")
 st.markdown("""
