@@ -659,7 +659,7 @@ def edit_stocks():
             money = load_money()
             accs = sorted({x["acc"] for x in rows} | set(money))
             left = cash_left(rows, money)
-            st.caption("3000만, 1억 6천만처럼 적어도 돼요. 적힌 금액 뒤에 +200만이나 -50만을 붙이면 저절로 계산돼요. 예수금은 투자금액에서 총 매입을 빼서 저절로 계산돼요. 증권사 앱과 다르면 실제 금액으로 고쳐 주세요. 그 뒤로도 저절로 바뀌어요.")
+            st.caption("3000만, 1억 6천만처럼 적어도 돼요. 적힌 금액 뒤에 +200만이나 -50만을 붙이면 저절로 계산돼요. 예수금은 투자금액에서 총 매입을 빼서 저절로 계산돼요. 손절이나 익절을 했으면 증권사 앱의 예수금(D+2)으로 고쳐 주세요. 확정손익이 저절로 계산되고, 그 뒤로도 예수금이 저절로 바뀌어요.")
             with st.form(f"money_{no}", border=False):
                 typed = {}
                 for a in accs:
@@ -1061,6 +1061,10 @@ def show_live():
         known = any(v is not None for v in left.values())
         hint = ("투자금액을 적으면 자동 계산" if not known else "투자금액보다 많이 샀어요. 실제 금액을 적어 주세요"
                 if any((v or 0) < 0 for v in left.values()) else "자동 계산")
+        # 보정값 = 손절, 익절처럼 이미 확정된 손익. 투자금액을 적은 계좌만
+        fixed = sum(money[a][3] for a in left if a in money and money[a][0] + money[a][1])
+        if fixed and hint == "자동 계산":
+            hint = f"확정손익 {fixed:+,.0f} 반영"
         def cell(label, value, sub="", v=0, big=False):  # big: 이름을 총 손익처럼 굵게
             return (f"<div style='flex:1 1 0;min-width:0;padding:9px 12px'><div style='display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:0 8px'>"
                     f"<span style='white-space:nowrap;{'font-size:17px;font-weight:700' if big else 'font-size:15px;opacity:.75'}'>{label}</span>"
