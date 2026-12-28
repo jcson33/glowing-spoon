@@ -426,9 +426,10 @@ def acc_label(name):
 
 def read_won(text):
     """'30,000,000' '3000만' '1억 6천만' '300만+200만' -> 원. 빈칸은 0, 못 읽으면 None"""
-    if "+" in str(text or ""):
-        parts = [read_won(t) for t in str(text).split("+")]
-        return None if None in parts else sum(parts)
+    if re.search(r".[+-]", str(text or "")):  # 더하기와 빼기
+        parts = [(-1 if t[0] == "-" else 1, read_won(t.lstrip("+-"))) for t in re.findall(r"[+-]?[^+-]+", str(text))]
+        total = None if any(v is None for _, v in parts) else sum(k * v for k, v in parts)
+        return total if total is not None and total >= 0 else None
     t = re.sub(r"[\s,원]", "", str(text or "")).replace("천만", "000만")
     if not t:
         return 0
@@ -507,7 +508,7 @@ def load_rows():
                     try:
                         money = json.loads(_box().decrypt(files["money.txt"]["content"].encode())) if "money.txt" in files else {}
                     except Exception:
-                        raise StoreError("저장된 원금을 열지 못했어요. 잠시 뒤 다시 해 주세요.")
+                        raise StoreError("저장된 투자금액을 열지 못했어요. 잠시 뒤 다시 해 주세요.")
                     state.update(id=g["id"], rows=rows, money=money, time=time.time())
                     break
             else:
@@ -528,8 +529,8 @@ def save_rows(rows):
         state.update(id=gid, rows=rows, time=time.time())
 
 def load_money():
-    """계좌별 {계좌: [원금, 추가 투입금액]}. load_rows가 함께 받아 둔 것"""
-    return {a: list(v) if isinstance(v, list) else [v, 0] for a, v in store_state()["money"].items()}
+    """계좌별 {계좌: [투자금액, 추가 투입금액, 예수금]}. load_rows가 함께 받아 둔 것"""
+    return {a: ((v if isinstance(v, list) else [v]) + [0, 0, 0])[:3] for a, v in store_state()["money"].items()}
 
 def save_money(money):
     if not store_state()["id"]:
@@ -580,7 +581,7 @@ def edit_stocks():
             st.error(str(e))
             rows, broken = [], True
         no = st.session_state.get("form_no", 0)
-        menu = ["한꺼번에"] if broken else ["추가", "고치기", "원금", "한꺼번에"]
+        menu = ["한꺼번에"] if broken else ["추가", "고치기", "투자금액", "한꺼번에"]
         what = st.radio("할 일", menu, horizontal=True, label_visibility="collapsed", key="edit_what")
         if what == "추가":
             try:
@@ -640,19 +641,19 @@ def edit_stocks():
                     else:
                         rows[i] = {**x, "qty": qty, "avg": avg, "acc": join_acc(broker, account)}
                         store(rows, f"{x['name']}을(를) 고쳤어요.")
-        elif what == "원금":
+        elif what == "투자금액":
             money = load_money()
             accs = sorted({x["acc"] for x in rows} | set(money))
-            st.caption("3000만, 1억 6천만처럼 적어도 돼요. 돈을 더 넣으면 추가 투입금액 뒤에 +200만처럼 이어 적으면 저절로 더해져요.")
+            st.caption("3000만, 1억 6천만처럼 적어도 돼요. 적힌 금액 뒤에 +200만이나 -50만을 붙이면 저절로 계산돼요. 총 매입과 추정자산은 적지 않아도 돼요.")
             with st.form(f"money_{no}", border=False):
                 typed = {}
                 for a in accs:
                     b, n = split_acc(a)
                     st.markdown(f"**{html.escape(f'{b} {acc_label(n)}'.strip())}**")
-                    have, cols = money.get(a, [0, 0]), st.columns(2)
+                    have, cols = money.get(a, [0, 0, 0]), st.columns(3)
                     typed[a] = [cols[k].text_input(t, f"{have[k]:,.0f}" if have[k] else "", placeholder=hint, key=f"won_{no}_{k}_{a}")
-                                for k, (t, hint) in enumerate((("원금", "예: 30,000,000"), ("추가 투입금액", "예: 300만")))]
-                go = st.form_submit_button("원금 저장", type="primary", use_container_width=True)
+                                for k, (t, hint) in enumerate((("투자금액", "예: 30,000,000"), ("추가 투입금액", "예: 300만"), ("예수금", "예: 50만")))]
+                go = st.form_submit_button("저장하기", type="primary", use_container_width=True)
             if go:
                 new = {a: [read_won(t) for t in v] for a, v in typed.items()}
                 wrong = [a for a, v in new.items() if None in v]
@@ -664,7 +665,7 @@ def edit_stocks():
                     except StoreError as e:
                         st.error(str(e))
                     else:
-                        st.session_state.update(undo=None, said="원금을 저장했어요.", form_no=no + 1)
+                        st.session_state.update(undo=None, said="금액을 저장했어요.", form_no=no + 1)
                         st.rerun()
         else:
             with st.form(f"bulk_{no}", border=False):
@@ -937,9 +938,9 @@ def totals(rows):
             sum(r["qty"] * r["p"]["diff"] for r in ok))
 
 def principal(rows, money):
-    """(원금 합계, 추가 투입금액 합계, 원금을 안 적은 계좌 수)"""
-    put = [money.get(a, [0, 0]) for a in {r["acc"] for r in rows}]
-    return sum(v[0] for v in put), sum(v[1] for v in put), sum(not v[0] for v in put)
+    """(투자금액, 추가 투입금액, 예수금 합계, 투자금액을 안 적은 계좌 수)"""
+    put = [money.get(a, [0, 0, 0]) for a in {r["acc"] for r in rows}]
+    return sum(v[0] for v in put), sum(v[1] for v in put), sum(v[2] for v in put), sum(not v[0] for v in put)
 
 def pick_chart(i):
     st.session_state["my_chart"] = None if st.session_state.get("my_chart") == i else i
@@ -990,12 +991,15 @@ def show_live():
                     + box("평가손익", f"{profit:+,.0f}원", f"{profit / cost * 100:+.2f}%", profit)
                     + box("오늘 변동", f"{today:+,.0f}원", f"{today / prev * 100:+.2f}%" if prev else "", today)
                     + "</div>", unsafe_allow_html=True)
-        base, extra, empty = principal(rows, money)
-        note = "고치기의 원금에서" if not base else f"{empty}개 계좌 미입력" if empty else "처음 넣은 돈"
+        base, extra, cash, empty = principal(rows, money)
+        note = "위 고치기에서 적기" if not base else f"{empty}개 계좌 미입력" if empty else "처음 넣은 돈"
         st.markdown("<div style='display:flex;gap:6px;margin-top:6px'>"
-                    + box("원금", f"{base:,.0f}원" if base else "미입력", note)
+                    + box("투자금액", f"{base:,.0f}원" if base else "미입력", note)
                     + box("추가 투입금액", f"{extra:,.0f}원", f"합계 {base + extra:,.0f}" if base else "더 넣은 돈")
-                    + box("투자금액", f"{cost:,.0f}원", f"넣은 돈의 {cost / (base + extra) * 100:,.1f}%" if base and not empty else "주식 산 돈")
+                    + box("총 매입", f"{cost:,.0f}원", f"넣은 돈의 {cost / (base + extra) * 100:,.1f}%" if base and not empty else "주식 산 돈")
+                    + "</div><div style='display:flex;gap:6px;margin-top:6px'>"
+                    + box("예수금", f"{cash:,.0f}원", "계좌에 남은 현금" if cash else "위 고치기에서 적기")
+                    + box("추정자산", f"{cost + cash:,.0f}원", "총 매입 + 예수금")
                     + "</div>", unsafe_allow_html=True)
     groups = {}
     for r in rows:
@@ -1008,13 +1012,14 @@ def show_live():
             title = last if by == "broker" else f"{r['broker']} {acc_label(last)}"
             good, c, v, _ = totals(groups[last])
             gain = v - c
-            base, extra, empty = principal(groups[last], money)
+            base, extra, cash, empty = principal(groups[last], money)
             base = (f"{base:,.0f}원" + (f" ({empty}개 계좌 미입력)" if empty else "")) if base else "미입력"
             base += f" · 추가 {extra:,.0f}원" if extra else ""
             st.markdown(f"<div style='display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 10px;background:#94a3b822;border-radius:10px;padding:8px 10px;margin-top:6px'>"
                         f"<b style='font-size:16px'>🏦 {html.escape(title)}</b><span style='font-size:15px;margin-left:auto'>{v:,.0f}원 "
                         f"<b style='color:{color(gain)}'>{gain:+,.0f}원{f' ({gain / c * 100:+.1f}%)' if c else ''}</b></span>"
-                        f"<div style='flex-basis:100%;display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 10px;font-size:13px;opacity:.8'><span>원금 {base}</span><span>투자금액 {c:,.0f}원</span></div></div>", unsafe_allow_html=True)
+                        f"<div style='flex-basis:100%;display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 10px;font-size:13px;opacity:.8'><span>투자금액 {base}</span><span>총 매입 {c:,.0f}원</span></div>"
+                        f"<div style='flex-basis:100%;display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 10px;font-size:13px;opacity:.8'><span>예수금 {cash:,.0f}원</span><b>추정자산 {c + cash:,.0f}원</b></div></div>", unsafe_allow_html=True)
         name = html.escape(r["name"])
         info = f"{r['qty']:,.0f}주, 평균 {r['avg']:,.0f}원" + (f", {html.escape(acc_label(r['account']))}" if by == "broker" else "")
         if r["p"]:
