@@ -1022,16 +1022,16 @@ def show_live():
         known = any(v is not None for v in left.values())
         hint = ("투자금액을 적으면 자동 계산" if not known else "투자금액보다 많이 샀어요. 실제 금액을 적어 주세요"
                 if any((v or 0) < 0 for v in left.values()) else "자동 계산")
-        def cell(label, value, sub="", v=0):
+        def cell(label, value, sub="", v=0, big=False):  # big: 총 손익과 같은 크기와 굵기
             return (f"<div style='flex:1 1 0;min-width:0;padding:9px 12px'><div style='display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:0 8px'>"
-                    f"<span style='font-size:15px;opacity:.75;white-space:nowrap'>{label}</span>"
-                    f"<b style='font-size:clamp(16px,4.4vw,21px);margin-left:auto;white-space:nowrap;color:{color(v) if v else 'inherit'}'>{value}</b></div>"
+                    f"<span style='white-space:nowrap;{'font-size:17px;font-weight:700' if big else 'font-size:15px;opacity:.75'}'>{label}</span>"
+                    f"<b style='font-size:{'clamp(20px,6vw,28px)' if big else 'clamp(16px,4.4vw,21px)'};margin-left:auto;white-space:nowrap;color:{color(v) if v else 'inherit'}'>{value}</b></div>"
                     f"<div style='font-size:12px;text-align:right;min-height:18px;color:{color(v)}'>{sub}</div></div>")
         def pair(x, y):
             return f"<div style='display:flex;border-top:1px solid #94a3b833'>{x}<div style='width:1px;background:#94a3b833'></div>{y}</div>"
         table = "" if folded else (
-            pair(cell("투자금액", put, note), cell("총 매입", f"{cost:,.0f}"))
-            + pair(cell("총 평가", f"{value:,.0f}", f"{len(ok)}종목"), cell("추정자산", f"{value + cash:,.0f}", "총 평가 + 예수금"))
+            pair(cell("투자금액", put, note, big=True), cell("총 매입", f"{cost:,.0f}"))
+            + pair(cell("추정자산", f"{value + cash:,.0f}", "총 평가 + 예수금", big=True), cell("총 평가", f"{value:,.0f}", f"{len(ok)}종목"))
             + pair(cell("예수금", f"{cash:,.0f}" if known else "미입력", hint), cell("오늘의 변동", f"{today:+,.0f}", f"{today / prev * 100:+.2f}%" if prev else "", today)))
         with keyed("card_sum"):
             st.markdown("<div style='border:1px solid #94a3b855;border-radius:12px;overflow:hidden'>"
@@ -1055,9 +1055,11 @@ def show_live():
             line = "<div style='flex-basis:100%;display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 10px;font-size:13px;opacity:.8'><span>{}</span><span>{}</span></div>"
             more = (line.format((f"투자금액 {base + extra:,.0f}원" if base + extra else "투자금액 미입력") + f" · 총 매입 {c:,.0f}원", "")
                     + line.format(f"예수금 {cash:,.0f}원", f"추정자산 {v + cash:,.0f}원")) if len(groups) > 1 else ""
+            # 묶음이 하나면 위 합계와 같은 숫자라 이름만
+            sums = (f"<span style='font-size:15px;margin-left:auto'>{v:,.0f}원 <b style='color:{color(gain)}'>{gain:+,.0f}원"
+                    + (f" ({gain / c * 100:+.1f}%)" if c else "") + "</b></span>") if len(groups) > 1 else ""
             st.markdown(f"<div style='display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 10px;background:#94a3b822;border-radius:10px;padding:8px 10px;margin-top:6px'>"
-                        f"<b style='font-size:16px'>🏦 {html.escape(title)}</b><span style='font-size:15px;margin-left:auto'>{v:,.0f}원 "
-                        f"<b style='color:{color(gain)}'>{gain:+,.0f}원{f' ({gain / c * 100:+.1f}%)' if c else ''}</b></span>{more}</div>", unsafe_allow_html=True)
+                        f"<b style='font-size:16px'>🏦 {html.escape(title)}</b>{sums}{more}</div>", unsafe_allow_html=True)
         name = html.escape(r["name"])
         info = f"{r['qty']:,.0f}주, 평균 {r['avg']:,.0f}원" + (f", {html.escape(acc_label(r['account']))}" if by == "broker" else "")
         if r["p"]:
