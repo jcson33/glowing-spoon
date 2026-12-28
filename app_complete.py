@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import html
 import io
 import threading
@@ -32,6 +33,11 @@ st.markdown("""<style>
 [class*="st-key-card_"] [data-testid="stElementContainer"]:has(.stButton),[class*="st-key-card_"] .stElementContainer:has(.stButton){position:absolute!important;inset:0;z-index:2;width:100%!important;height:100%}
 [class*="st-key-card_"] .stButton,[class*="st-key-card_"] .stButton>*{height:100%;width:100%}
 [class*="st-key-card_"] .stButton button{height:100%;width:100%;opacity:0;cursor:pointer}
+[data-testid="stLayoutWrapper"]:has(>.st-key-home_link){height:0!important;margin-bottom:-1rem;overflow:visible;z-index:5}
+.st-key-home_link{height:34px!important;align-items:flex-end}
+[data-testid="stLayoutWrapper"]:has(>.st-key-home_link){pointer-events:none}
+.st-key-home_link a{min-height:34px;padding:2px 12px;pointer-events:auto}
+@media(max-width:640px){[data-testid="stLayoutWrapper"]:has(>.st-key-home_link){height:34px!important;margin-bottom:-.7rem}}
 [class*="st-key-card_"]:has(button:active){background:#94a3b822}
 [class*="st-key-card_"]:has(button:focus-visible){outline:2px solid #2f7bf6;border-radius:8px}
 </style>""", unsafe_allow_html=True)
@@ -392,6 +398,32 @@ def find_code(name):
     except Exception:
         return ""
 
+# 증권사와 계좌 이름을 한 가지 모양으로: "키움증권3", "키움 증권 3계좌" -> "키움증권 3"
+BROKERS = ["키움증권", "DB증권", "한국투자증권", "미래에셋증권", "삼성증권", "NH투자증권", "KB증권", "신한투자증권", "하나증권",
+           "대신증권", "메리츠증권", "토스증권", "카카오페이증권", "유안타증권", "한화투자증권", "교보증권", "신영증권", "LS증권",
+           "iM증권", "SK증권", "현대차증권", "유진투자증권", "다올투자증권", "IBK투자증권", "BNK투자증권", "우리투자증권"]
+ACCOUNTS = ["일반", "중개형 ISA", "연금저축", "IRP", "1계좌", "2계좌", "3계좌", "4계좌", "5계좌"]
+
+def split_acc(acc):
+    """(증권사, 계좌)"""
+    text = " ".join(str(acc or "").split())
+    m = re.match(r"^(.+?)\s?증권\s*(.*)$", text)
+    if m:
+        broker, rest = m.group(1).replace(" ", "") + "증권", m.group(2)
+    else:
+        broker, _, rest = text.partition(" ")
+    if broker and broker not in BROKERS:  # "키움", "미래"처럼 줄여 적은 이름
+        short = broker.removesuffix("증권").upper()
+        broker = next((b for b in BROKERS if short and b.upper().startswith(short)), broker)
+    n = re.fullmatch(r"(\d+)\s*번?\s*(계좌)?", rest.strip())
+    return broker, n.group(1) if n else rest.strip()
+
+def join_acc(broker, name):
+    return " ".join(x for x in split_acc(f"{broker or ''} {name or ''}") if x)
+
+def acc_label(name):
+    return f"{name}계좌" if str(name).isdigit() else name or "계좌 미기재"
+
 def parse_stocks(text):
     """한 줄에 한 종목: 종목명, 코드(비워도 됨), 수량, 평균매수가, 계좌"""
     rows, bad = [], []
@@ -405,7 +437,7 @@ def parse_stocks(text):
             if not name or qty <= 0 or avg <= 0:
                 raise ValueError
             rows.append({"name": name, "code": code, "qty": qty, "avg": avg,
-                         "acc": part[4] if len(part) > 4 else ""})
+                         "acc": join_acc(part[4], "") if len(part) > 4 else ""})
         except (IndexError, ValueError):
             bad.append(line)
     if any(not r["code"] for r in rows):
@@ -465,7 +497,7 @@ def load_rows():
             else:
                 state.update(id=None, rows=None, time=0.0)
                 return parse_stocks(MY_STOCKS)
-        return [dict(x) for x in state["rows"]], []
+        return [{**x, "acc": join_acc(x["acc"], "")} for x in state["rows"]], []
 
 def save_rows(rows):
     rows = [{k: r[k] for k in ("name", "code", "qty", "avg", "acc")} for r in rows]
@@ -536,17 +568,15 @@ def edit_stocks():
                 c1, c2 = st.columns(2)
                 qty = c1.number_input("수량 (주)", min_value=0, value=None, step=1, placeholder="예: 10")
                 avg = c2.number_input("산 가격 (원)", min_value=0, value=None, step=1, placeholder="예: 70000")
-                known = sorted({x["acc"] for x in rows if x["acc"]})
-                try:
-                    acc = st.selectbox("증권사와 계좌", known, index=None, accept_new_options=True, placeholder="고르거나 새로 적어요. 예: 키움증권 ISA") or ""
-                except TypeError:
-                    acc = st.text_input("증권사와 계좌", placeholder="예: 키움증권 일반")
+                broker, account = pick_acc(rows)
                 go = st.form_submit_button("추가하기", type="primary", use_container_width=True)
             st.caption("같은 계좌에 이미 있는 종목이면 수량을 더하고 평균 매수가를 다시 계산해요.")
             if go:
-                name, code, acc = (name or "").strip(), (code or "").strip().upper(), acc.strip()
+                name, code, acc = (name or "").strip(), (code or "").strip().upper(), join_acc(broker, account)
                 if not name or not qty or not avg:
                     st.error("종목, 수량, 산 가격을 모두 적어 주세요.")
+                elif not broker:
+                    st.error("증권사를 골라 주세요.")
                 elif len(code) != 6:
                     st.error("종목코드 6자리를 적어 주세요.")
                 else:
@@ -563,13 +593,13 @@ def edit_stocks():
                 st.info("아직 종목이 없어요.")
             else:
                 i = st.selectbox("고칠 종목", range(len(rows)), key=f"which_{no}",
-                                 format_func=lambda i: f"{rows[i]['name']} {rows[i]['qty']:,.0f}주 {rows[i]['acc']}")
+                                 format_func=lambda i: f"{rows[i]['name']} {rows[i]['qty']:,.0f}주, {split_acc(rows[i]['acc'])[0]} {acc_label(split_acc(rows[i]['acc'])[1])}")
                 x = rows[i]
                 with st.form(f"edit_{no}_{i}", border=False):
                     c1, c2 = st.columns(2)
                     qty = c1.number_input("수량 (주)", min_value=0.0, value=float(x["qty"]), step=1.0, format="%.0f")
                     avg = c2.number_input("평균 매수가 (원)", min_value=0.0, value=float(x["avg"]), step=1.0, format="%.0f")
-                    acc = st.text_input("증권사와 계좌", x["acc"])
+                    broker, account = pick_acc(rows, x["acc"])
                     c3, c4 = st.columns(2)
                     keep = c3.form_submit_button("고친 내용 저장", type="primary", use_container_width=True)
                     drop = c4.form_submit_button("이 종목 지우기", use_container_width=True)
@@ -579,7 +609,7 @@ def edit_stocks():
                     if avg <= 0:
                         st.error("평균 매수가를 적어 주세요.")
                     else:
-                        rows[i] = {**x, "qty": qty, "avg": avg, "acc": acc.strip()}
+                        rows[i] = {**x, "qty": qty, "avg": avg, "acc": join_acc(broker, account)}
                         store(rows, f"{x['name']}을(를) 고쳤어요.")
         else:
             with st.form(f"bulk_{no}", border=False):
@@ -829,12 +859,22 @@ def amount_tab():
         if rows:
             csv_button("거래대금", rows, BASE_COLS)
 
-def broker_of(acc):
-    """'키움증권 1' -> '키움증권'"""
-    part = str(acc).split()
-    if not part:
-        return "미기재"
-    return part[0] + "증권" if len(part) > 1 and part[1] == "증권" else part[0]
+def pick_acc(rows, acc=""):
+    """증권사와 계좌를 목록에서 고름. 목록에 없으면 새로 적을 수 있음"""
+    def choose(col, label, options, value, hint):
+        options = options + ([value] if value and value not in options else [])
+        args = dict(index=options.index(value) if value else None, placeholder=hint)
+        try:
+            return col.selectbox(label, options, accept_new_options=True, **args) or ""
+        except TypeError:  # 옛날 Streamlit
+            return col.selectbox(label, options, **args) or ""
+    broker, name = split_acc(acc)
+    used = [split_acc(x["acc"]) for x in rows if x["acc"]]
+    mine = list(dict.fromkeys(b for b, _ in used if b))  # 쓰고 있는 증권사를 맨 위에
+    names = ACCOUNTS + sorted({acc_label(n) for _, n in used if n} - set(ACCOUNTS))
+    c1, c2 = st.columns(2)
+    return (choose(c1, "증권사", mine + [b for b in BROKERS if b not in mine], broker, "증권사를 골라요"),
+            choose(c2, "계좌", names, acc_label(name) if name else "" if acc else "일반", "계좌를 골라요"))
 
 def totals(rows):
     ok = [r for r in rows if r["p"]]
@@ -865,18 +905,21 @@ def show_live():
         r["p"] = prices.get(r["code"])
     for i, r in enumerate(rows):
         r["i"] = i
-        r["broker"] = broker_of(r["acc"])
+        r["broker"], r["account"] = split_acc(r["acc"])
+        r["broker"] = r["broker"] or "증권사 미기재"
     # 증권사 고르기, 한 증권사에 계좌가 여럿이면 계좌도 고르기
-    brokers = sorted({r["broker"] for r in rows})
+    by, brokers = "broker", sorted({r["broker"] for r in rows})
     if len(brokers) > 1:
         pick = st.pills("증권사", ["전체"] + brokers, default="전체", key="pick_broker", label_visibility="collapsed")
         if pick in brokers:
             rows = [r for r in rows if r["broker"] == pick]
-    accs = sorted({r["acc"] for r in rows})
-    if len(accs) > 1 and len({r["broker"] for r in rows}) == 1:
-        pick = st.pills("계좌", ["모든 계좌"] + accs, default="모든 계좌", key="pick_acc", label_visibility="collapsed")
-        if pick in accs:
-            rows = [r for r in rows if r["acc"] == pick]
+    if len({r["broker"] for r in rows}) == 1:
+        by, names = "account", sorted({r["account"] for r in rows})
+        if len(names) > 1:
+            pick = st.pills("계좌", [""] + names, default="", key="pick_acc", label_visibility="collapsed",
+                            format_func=lambda n: acc_label(n) if n else "모든 계좌")
+            if pick:
+                rows = [r for r in rows if r["account"] == pick]
     ok, cost, value, today = totals(rows)
     profit = value - cost
     if ok:
@@ -888,19 +931,20 @@ def show_live():
                     + "</div>", unsafe_allow_html=True)
     groups = {}
     for r in rows:
-        groups.setdefault(r["acc"], []).append(r)
+        groups.setdefault(r[by], []).append(r)
     order = sorted(groups, key=lambda a: -totals(groups[a])[2])
     last = None
     for r in [x for a in order for x in sorted(groups[a], key=lambda r: -(r["qty"] * r["p"]["price"] if r["p"] else 0))]:
-        if r["acc"] != last:  # 계좌마다 제목과 소계
-            last = r["acc"]
+        if r[by] != last:  # 증권사나 계좌마다 제목과 소계
+            last = r[by]
+            title = last if by == "broker" else f"{r['broker']} {acc_label(last)}"
             good, c, v, _ = totals(groups[last])
             gain = v - c
             st.markdown(f"<div style='display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 10px;background:#94a3b822;border-radius:10px;padding:8px 10px;margin-top:6px'>"
-                        f"<b style='font-size:16px'>🏦 {html.escape(last) or '계좌 미기재'}</b><span style='font-size:15px;margin-left:auto'>{v:,.0f}원 "
+                        f"<b style='font-size:16px'>🏦 {html.escape(title)}</b><span style='font-size:15px;margin-left:auto'>{v:,.0f}원 "
                         f"<b style='color:{color(gain)}'>{gain:+,.0f}원{f' ({gain / c * 100:+.1f}%)' if c else ''}</b></span></div>", unsafe_allow_html=True)
         name = html.escape(r["name"])
-        info = f"{r['qty']:,.0f}주, 평균 {r['avg']:,.0f}원"
+        info = f"{r['qty']:,.0f}주, 평균 {r['avg']:,.0f}원" + (f", {html.escape(acc_label(r['account']))}" if by == "broker" else "")
         if r["p"]:
             p, g = r["p"], (r["p"]["price"] - r["avg"]) * r["qty"]
             right = (f"<div style='font-size:20px;font-weight:700'>{p['price']:,.0f}원 "
@@ -935,7 +979,6 @@ def fail_box():
     return {"n": 0, "until": 0.0}
 
 def my_stocks_tab():
-    st.link_button("← 자산노트로 돌아가기", HOME_URL)
     if len(MY_PASSWORD) < 6:
         st.warning("먼저 비밀번호를 정해 주세요. 이 주소를 아는 사람이 내 종목을 볼 수 없게 막아 줘요.")
         st.code('MY_PASSWORD = "6자 이상으로 직접 정한 비밀번호"\nMY_STOCKS = """\n종목명, 코드, 수량, 평균매수가, 계좌\n"""', language="toml")
@@ -969,6 +1012,8 @@ if not APP_KEY or not APP_SECRET:
     st.error("⚠️ API 키가 설정되지 않았습니다!")
     st.info("Streamlit Cloud Secrets에 APP_KEY, APP_SECRET을 입력하세요.")
 else:
+    with keyed("home_link"):
+        st.link_button("← 자산노트로 돌아가기", HOME_URL)
     tab0, tab1, tab2, tab3 = st.tabs(["💼 내 종목", "🚀 급등", "📈 BB3+MACD", "💰 거래대금"])
     with tab0:
         my_stocks_tab()
