@@ -5,7 +5,11 @@ import pandas as pd
 import numpy as np
 import datetime
 import time
+import base64
+import hashlib
 import hmac
+import json
+import os
 import html
 import io
 import threading
@@ -99,8 +103,15 @@ def num(v):
         return 0.0
 
 @st.cache_resource
-def get_kis_client():
+def _kis_client(version):
     return KISClient({"APP_KEY": APP_KEY, "APP_SECRET": APP_SECRET, "BASE_URL": BASE_URL})
+
+def get_kis_client():
+    try:
+        version = os.path.getmtime(__file__)
+    except (NameError, OSError):
+        version = 0
+    return _kis_client(version)
 
 class KISClient:
     def __init__(self, cfg):
@@ -358,7 +369,7 @@ HOME_URL = str(st.secrets.get("HOME_URL", "https://claude.ai/artifact/2B7nz4jjvs
 
 @st.cache_data(ttl=86400, show_spinner="종목코드를 찾는 중...")
 def load_codes():
-    """한국투자증권이 공개하는 종목코드 파일로 종목명 -> 코드 표를 만듦"""
+    """한국투자증권이 공개하는 종목코드 파일로 {종목명: 코드} 표를 만듦"""
     codes = {}
     for market, tail in (("kospi", 227), ("kosdaq", 221)):
         r = requests.get(f"https://new.real.download.dws.co.kr/common/master/{market}_code.mst.zip", timeout=20)
@@ -367,16 +378,26 @@ def load_codes():
             text = z.read(z.namelist()[0]).decode("cp949", errors="ignore")
         for line in text.splitlines():
             head = line[:-tail]
-            if len(head) > 21:
-                codes[head[21:].replace(" ", "").upper()] = head[:9].strip()
+            code = head[:9].strip()
+            if len(head) > 21 and len(code) == 6:
+                codes[head[21:].strip().split("  ")[0]] = code
     return codes
+
+def flat(name):
+    return str(name).replace(" ", "").upper()
+
+def find_code(name):
+    try:
+        return {flat(k): v for k, v in load_codes().items()}.get(flat(name), "")
+    except Exception:
+        return ""
 
 def parse_stocks(text):
     """한 줄에 한 종목: 종목명, 코드(비워도 됨), 수량, 평균매수가, 계좌"""
     rows, bad = [], []
     for line in text.splitlines():
         line = line.strip()
-        if not line or line.startswith("#"):
+        if not line or line.startswith("#") or line.startswith("MY_STOCKS") or line == '"""':
             continue
         part = [x.strip() for x in line.split(",")]
         try:
@@ -388,13 +409,186 @@ def parse_stocks(text):
         except (IndexError, ValueError):
             bad.append(line)
     if any(not r["code"] for r in rows):
-        try:
-            codes = load_codes()
-        except Exception:
-            codes = {}
         for r in rows:
-            r["code"] = r["code"] or codes.get(r["name"].replace(" ", "").upper(), "")
+            r["code"] = r["code"] or find_code(r["name"])
     return rows, bad
+
+# 종목 저장: 오빠 GitHub의 비공개 Gist에 암호로 잠가서 보관
+GIST_TOKEN = str(st.secrets.get("GIST_TOKEN", "")).strip()
+GIST_NAME = "glowing-spoon-my-stocks"
+
+class StoreError(Exception):
+    pass
+
+def _box():
+    try:
+        from cryptography.fernet import Fernet
+    except ImportError:
+        raise StoreError("requirements.txt도 GitHub에 올려 주세요.")
+    key = hashlib.scrypt(APP_SECRET.encode(), salt=b"glowing-spoon", n=2 ** 14, r=8, p=1, dklen=32)
+    return Fernet(base64.urlsafe_b64encode(key))
+
+def _github(method, path, **kw):
+    try:
+        res = requests.request(method, "https://api.github.com" + path, timeout=15, headers={
+            "Authorization": f"Bearer {GIST_TOKEN}", "Accept": "application/vnd.github+json"}, **kw)
+    except requests.RequestException:
+        raise StoreError("GitHub에 연결하지 못했어요. 잠시 뒤 다시 해 주세요.")
+    if res.status_code == 401:
+        raise StoreError("GIST_TOKEN이 틀렸거나 기한이 지났어요. 새로 만들어 Secrets에 넣어 주세요.")
+    if res.status_code in (403, 404):
+        raise StoreError("GIST_TOKEN에 gist 권한이 없어요. gist를 체크해서 다시 만들어 주세요.")
+    if res.status_code >= 300:
+        raise StoreError(f"GitHub 저장소 오류예요 ({res.status_code}). 잠시 뒤 다시 해 주세요.")
+    return res.json()
+
+@st.cache_resource
+def store_state():
+    return {"id": None, "rows": None, "time": 0.0, "lock": threading.Lock()}
+
+def load_rows():
+    """저장된 종목. 아직 저장한 적이 없으면 Secrets의 MY_STOCKS"""
+    if not GIST_TOKEN:
+        return parse_stocks(MY_STOCKS)
+    state = store_state()
+    with state["lock"]:
+        if state["rows"] is None or time.time() - state["time"] > 600:
+            for g in _github("GET", "/gists?per_page=100"):
+                if g.get("description") == GIST_NAME:
+                    text = _github("GET", f"/gists/{g['id']}")["files"]["stocks.txt"]["content"]
+                    try:
+                        rows = json.loads(_box().decrypt(text.encode()))
+                    except Exception:
+                        raise StoreError("저장된 종목을 열지 못했어요. APP_SECRET을 바꾸셨다면 '한꺼번에 넣기'로 다시 저장해 주세요.")
+                    state.update(id=g["id"], rows=rows, time=time.time())
+                    break
+            else:
+                state.update(id=None, rows=None, time=0.0)
+                return parse_stocks(MY_STOCKS)
+        return [dict(x) for x in state["rows"]], []
+
+def save_rows(rows):
+    rows = [{k: r[k] for k in ("name", "code", "qty", "avg", "acc")} for r in rows]
+    files = {"stocks.txt": {"content": _box().encrypt(json.dumps(rows, ensure_ascii=False).encode()).decode()}}
+    state = store_state()
+    with state["lock"]:
+        gid = state["id"] or next((g["id"] for g in _github("GET", "/gists?per_page=100") if g.get("description") == GIST_NAME), None)
+        if gid:
+            _github("PATCH", f"/gists/{gid}", json={"files": files})
+        else:
+            gid = _github("POST", "/gists", json={"description": GIST_NAME, "public": False, "files": files})["id"]
+        state.update(id=gid, rows=rows, time=time.time())
+
+def store(rows, message):
+    """저장하고 화면을 새로 그림. 되돌리기용으로 전 상태를 남김"""
+    try:
+        try:
+            before = load_rows()[0]
+        except StoreError:
+            before = None
+        save_rows(rows)
+    except StoreError as e:
+        st.error(str(e))
+        return
+    st.session_state["undo"] = before
+    st.session_state["said"] = message
+    st.session_state["my_chart"] = None
+    st.session_state["form_no"] = st.session_state.get("form_no", 0) + 1
+    st.rerun()
+
+@st.fragment
+def edit_stocks():
+    said = st.session_state.pop("said", None)
+    if said:
+        st.toast(said, icon="✅")
+    with st.expander("➕ 종목 추가 · 고치기"):
+        slot = st.container()
+        if said:
+            slot.success(said)
+        if not GIST_TOKEN:
+            st.markdown("**처음 한 번만** 저장 공간을 연결하면, 다음부터는 여기서 바로 추가할 수 있어요.\n\n"
+                        "1. 아래 버튼을 눌러 GitHub 열쇠를 만들어요. **Expiration**은 No expiration, 체크는 **gist** 하나면 돼요.\n"
+                        "2. 맨 아래 초록 버튼 **Generate token**을 누르고 `ghp_`로 시작하는 글자를 복사해요.\n"
+                        "3. Streamlit의 Secrets에 이 줄을 추가하고 저장해요.")
+            st.link_button("GitHub 열쇠 만들기", "https://github.com/settings/tokens/new?scopes=gist&description=my-stocks")
+            st.code('GIST_TOKEN = "ghp_로 시작하는 글자"', language="toml")
+            return
+        try:
+            rows, broken = load_rows()[0], False
+        except StoreError as e:
+            st.error(str(e))
+            rows, broken = [], True
+        no = st.session_state.get("form_no", 0)
+        menu = ["한꺼번에"] if broken else ["추가", "고치기", "한꺼번에"]
+        what = st.radio("할 일", menu, horizontal=True, label_visibility="collapsed", key="edit_what")
+        if what == "추가":
+            try:
+                codes = load_codes()
+            except Exception:
+                codes = {}
+            with st.form(f"add_{no}", border=False):
+                if codes:
+                    name = st.selectbox("종목", sorted(codes), index=None, placeholder="종목 이름을 적고 골라요")
+                    code = codes.get(name, "")
+                else:
+                    name = st.text_input("종목 이름")
+                    code = st.text_input("종목코드 6자리", max_chars=6)
+                c1, c2 = st.columns(2)
+                qty = c1.number_input("수량 (주)", min_value=0, value=None, step=1, placeholder="예: 10")
+                avg = c2.number_input("산 가격 (원)", min_value=0, value=None, step=1, placeholder="예: 70000")
+                acc = st.text_input("증권사와 계좌", placeholder="예: 키움증권 일반")
+                go = st.form_submit_button("추가하기", type="primary", use_container_width=True)
+            st.caption("같은 계좌에 이미 있는 종목이면 수량을 더하고 평균 매수가를 다시 계산해요.")
+            if go:
+                name, code, acc = (name or "").strip(), (code or "").strip().upper(), acc.strip()
+                if not name or not qty or not avg:
+                    st.error("종목, 수량, 산 가격을 모두 적어 주세요.")
+                elif len(code) != 6:
+                    st.error("종목코드 6자리를 적어 주세요.")
+                else:
+                    old = next((x for x in rows if x["code"] == code and flat(x["acc"]) == flat(acc)), None)
+                    if old:
+                        total = old["qty"] + qty
+                        old["avg"] = round((old["qty"] * old["avg"] + qty * avg) / total, 2)
+                        old["qty"] = total
+                        store(rows, f"{name}을(를) 더했어요. 이제 {total:,.0f}주, 평균 {old['avg']:,.0f}원이에요.")
+                    else:
+                        store(rows + [{"name": name, "code": code, "qty": float(qty), "avg": float(avg), "acc": acc}], f"{name} {qty:,}주를 추가했어요.")
+        elif what == "고치기":
+            if not rows:
+                st.info("아직 종목이 없어요.")
+            else:
+                i = st.selectbox("고칠 종목", range(len(rows)), key=f"which_{no}",
+                                 format_func=lambda i: f"{rows[i]['name']} {rows[i]['qty']:,.0f}주 {rows[i]['acc']}")
+                x = rows[i]
+                with st.form(f"edit_{no}_{i}", border=False):
+                    c1, c2 = st.columns(2)
+                    qty = c1.number_input("수량 (주)", min_value=0.0, value=float(x["qty"]), step=1.0, format="%.0f")
+                    avg = c2.number_input("평균 매수가 (원)", min_value=0.0, value=float(x["avg"]), step=1.0, format="%.0f")
+                    acc = st.text_input("증권사와 계좌", x["acc"])
+                    c3, c4 = st.columns(2)
+                    keep = c3.form_submit_button("고친 내용 저장", type="primary", use_container_width=True)
+                    drop = c4.form_submit_button("이 종목 지우기", use_container_width=True)
+                if drop or (keep and qty == 0):
+                    store(rows[:i] + rows[i + 1:], f"{x['name']}을(를) 지웠어요.")
+                elif keep:
+                    if avg <= 0:
+                        st.error("평균 매수가를 적어 주세요.")
+                    else:
+                        rows[i] = {**x, "qty": qty, "avg": avg, "acc": acc.strip()}
+                        store(rows, f"{x['name']}을(를) 고쳤어요.")
+        else:
+            with st.form(f"bulk_{no}", border=False):
+                text = st.text_area("자산노트에서 복사한 내용을 붙여넣으세요", height=150, help="주식 탭의 '실시간 대시보드용 종목 복사'")
+                go = st.form_submit_button("지금 목록을 이걸로 모두 바꾸기", type="primary", use_container_width=True)
+            if go:
+                new, bad = parse_stocks(text)
+                if bad or not new:
+                    st.error("읽지 못한 줄이 있어요: " + " / ".join(bad) if bad else "종목을 찾지 못했어요.")
+                else:
+                    store(new, f"{len(new)}종목으로 바꿨어요.")
+        if st.session_state.get("undo") is not None and st.button("↩️ 방금 바꾼 것 되돌리기", key="undo_go"):
+            store(st.session_state["undo"], "되돌렸어요.")
 
 @st.cache_data(ttl=4, show_spinner=False)
 def live_prices(codes):
@@ -633,11 +827,15 @@ def pick_chart(i):
 
 @st.fragment(run_every=5 if market_open() else 60)
 def show_live():
-    rows, bad = parse_stocks(MY_STOCKS)
+    try:
+        rows, bad = load_rows()
+    except StoreError as e:
+        st.error(str(e))
+        return
     if bad:
         st.warning("읽지 못한 줄이 있어요: " + " / ".join(bad))
     if not rows:
-        st.info("Secrets의 MY_STOCKS에 종목을 넣어 주세요. 자산노트의 '실시간용 복사' 버튼을 쓰면 편해요.")
+        st.info("아직 종목이 없어요. 위의 '➕ 종목 추가 · 고치기'를 눌러 넣어 주세요.")
         return
     prices = live_prices(tuple(sorted({r["code"] for r in rows if r["code"]})))
     if prices is None:
@@ -721,6 +919,7 @@ def my_stocks_tab():
         fail["n"] = 0
         st.session_state["my_ok"] = True
         st.rerun()
+    edit_stocks()
     show_live()
 
 # ═══════════════════════════════════════════════════════════
