@@ -823,10 +823,18 @@ def edit_stocks():
     said = st.session_state.pop("said", None)
     if said:
         st.toast(said, icon="✅")
+    slot = st.container()
+    if said:
+        slot.success(said)
+    if GIST_TOKEN:
+        with st.expander("📷 캡처로 한 번에 등록"):
+            try:
+                add_by_shot(load_rows()[0], st.session_state.get("form_no", 0))
+            except StoreError as e:
+                st.error(str(e))
+            if st.session_state.get("undo") is not None and st.button("↩️ 방금 바꾼 것 되돌리기", key="undo_shot"):
+                store(st.session_state["undo"], "되돌렸어요.")
     with st.expander("➕ 종목 추가 · 고치기"):
-        slot = st.container()
-        if said:
-            slot.success(said)
         if not GIST_TOKEN:
             st.markdown("**처음 한 번만** 저장 공간을 연결하면, 다음부터는 여기서 바로 추가할 수 있어요.\n\n"
                         "1. 아래 버튼을 눌러 GitHub 열쇠를 만들어요. **Expiration**은 No expiration, 체크는 **gist** 하나면 돼요.\n"
@@ -841,7 +849,7 @@ def edit_stocks():
             st.error(str(e))
             rows, broken = [], True
         no = st.session_state.get("form_no", 0)
-        menu = ["한꺼번에"] if broken else ["추가", "캡처", "고치기", "투자금액", "한꺼번에"]
+        menu = ["한꺼번에"] if broken else ["추가", "고치기", "투자금액", "한꺼번에"]
         what = st.radio("할 일", menu, horizontal=True, label_visibility="collapsed", key="edit_what")
         if what == "추가":
             try:
@@ -878,8 +886,6 @@ def edit_stocks():
                         store(rows, f"{name}을(를) 더했어요. 이제 {total:,.0f}주, 평균 {old['avg']:,.0f}원이에요.")
                     else:
                         store(rows + [{"name": name, "code": code, "qty": float(qty), "avg": float(avg), "acc": acc}], f"{name} {qty:,}주를 추가했어요.")
-        elif what == "캡처":
-            add_by_shot(rows, no)
         elif what == "고치기":
             if not rows:
                 st.info("아직 종목이 없어요.")
