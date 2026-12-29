@@ -43,7 +43,7 @@ st.markdown("""<style>
 [data-testid="stLayoutWrapper"]:has(>.st-key-home_link){pointer-events:none}
 [class*="st-key-card_sum"]{border-top:0!important}
 .st-key-home_link a{min-height:34px;padding:2px 12px;pointer-events:auto}
-@media(max-width:640px){[data-testid="stLayoutWrapper"]:has(>.st-key-home_link){height:34px!important;margin-bottom:-.7rem}}
+@media(max-width:640px){[data-testid="stTabs"] [role="tablist"]{gap:.55rem!important}[data-testid="stTabs"] [role="tab"] p{font-size:13px!important}[data-testid="stLayoutWrapper"]:has(>.st-key-home_link){height:34px!important;margin-bottom:-.7rem}}
 [class*="st-key-card_"]:has(button:active){background:#94a3b822}
 [class*="st-key-card_"]:has(button:focus-visible){outline:2px solid #2f7bf6;border-radius:8px}
 </style>""", unsafe_allow_html=True)
@@ -239,8 +239,58 @@ class KISClient:
                 tick(done / (done + len(jobs)))
         return found
 
+    def _overseas(self, path, tr_id, params):
+        headers = {"content-type": "application/json; charset=utf-8", "authorization": f"Bearer {self.token}",
+                   "appkey": self.cfg["APP_KEY"], "appsecret": self.cfg["APP_SECRET"], "tr_id": tr_id, "custtype": "P"}
+        for _ in range(3):
+            try:
+                data = requests.get(self.cfg["BASE_URL"] + path, headers=headers, params=params, timeout=8).json()
+            except (requests.RequestException, ValueError):
+                time.sleep(0.3)
+                continue
+            if data.get("rt_cd") == "0":
+                return data
+            if data.get("msg_cd") in ("EGW00121", "EGW00123"):  # 토큰 만료
+                self.token = None
+                break
+            time.sleep(0.5)
+        return {}
+
+    def get_us_price(self, code):
+        """미국 종목 현재가와 환율. code는 US:NAS:NVDA"""
+        _, exch, sym = code.split(":", 2)
+        out = self._overseas("/uapi/overseas-price/v1/quotations/price-detail", "HHDFS76200200", {"AUTH": "", "EXCD": exch, "SYMB": sym}).get("output") or {}
+        price, base, fx = num(out.get("last")), num(out.get("base")), num(out.get("t_rate"))
+        price = price or base  # 장 시작 전에는 비어 있을 수 있음
+        if price <= 0:
+            return None
+        return {"price": price, "diff": price - base if base else 0.0, "pct": (price / base - 1) * 100 if base else 0.0, "fx": fx if 500 < fx < 5000 else 0.0}
+
+    def get_us_daily(self, code):
+        """미국 종목 최근 100일: [{date, price}] 오래된 날부터. price는 시가와 종가의 가운데"""
+        _, exch, sym = code.split(":", 2)
+        rows = self._overseas("/uapi/overseas-price/v1/quotations/dailyprice", "HHDFS76240000",
+                              {"AUTH": "", "EXCD": exch, "SYMB": sym, "GUBN": "0", "BYMD": "", "MODP": "0"}).get("output2") or []
+        out = {}
+        for x in rows:
+            close, start = num(x.get("clos")), num(x.get("open"))
+            if x.get("xymd") and close > 0:
+                out[x["xymd"]] = (close + start) / 2 if start > 0 else close
+        return [{"date": d, "price": out[d]} for d in sorted(out)]
+
+    def get_fx_daily(self):
+        """최근 원/달러 환율 {날짜: 환율}"""
+        end = datetime.datetime.now()
+        rows = self._overseas("/uapi/overseas-price/v1/quotations/inquire-daily-chartprice", "FHKST03030100",
+                              {"FID_COND_MRKT_DIV_CODE": "X", "FID_INPUT_ISCD": "FX@KRW", "FID_INPUT_DATE_1": (end - datetime.timedelta(days=130)).strftime("%Y%m%d"),
+                               "FID_INPUT_DATE_2": end.strftime("%Y%m%d"), "FID_PERIOD_DIV_CODE": "D"}).get("output2") or []
+        out = {x["stck_bsop_date"]: num(x.get("ovrs_nmix_prpr")) for x in rows if x.get("stck_bsop_date")}
+        return {d: v for d, v in out.items() if 500 < v < 5000}
+
     def get_price(self, code):
         """현재가 한 종목. 통합 시세(UN)를 먼저 보고, 안 되면 한국거래소(J) 시세"""
+        if code.startswith("US:"):
+            return self.get_us_price(code)
         url = f"{self.cfg['BASE_URL']}/uapi/domestic-stock/v1/quotations/inquire-price"
         headers = {
             "content-type": "application/json; charset=utf-8",
@@ -494,7 +544,7 @@ def _github(method, path, **kw):
 
 @st.cache_resource
 def store_state():
-    return {"id": None, "rows": None, "money": {}, "time": 0.0, "lock": threading.Lock()}
+    return {"id": None, "rows": None, "money": {}, "usa": [], "time": 0.0, "lock": threading.Lock()}
 
 def load_rows():
     """저장된 종목. 아직 저장한 적이 없으면 Secrets의 MY_STOCKS"""
@@ -515,7 +565,11 @@ def load_rows():
                         money = json.loads(_box().decrypt(files["money.txt"]["content"].encode())) if "money.txt" in files else {}
                     except Exception:
                         raise StoreError("저장된 투자금액을 열지 못했어요. 잠시 뒤 다시 해 주세요.")
-                    state.update(id=g["id"], rows=rows, money=money, time=time.time())
+                    try:
+                        usa = json.loads(_box().decrypt(files["usa.txt"]["content"].encode())) if "usa.txt" in files else []
+                    except Exception:
+                        usa = None  # 미국주식 화면에서만 알림
+                    state.update(id=g["id"], rows=rows, money=money, usa=usa, time=time.time())
                     break
             else:
                 state.update(id=None, rows=None, time=0.0)
@@ -962,7 +1016,7 @@ def edit_stocks():
             store(st.session_state["undo"], "되돌렸어요.")
 
 @st.cache_resource
-def price_box():
+def price_box(group):
     return {"data": {}, "seen": set(), "busy": False, "tried": 0.0, "lock": threading.Lock()}
 
 def fetch_prices(client, codes, box):
@@ -979,10 +1033,10 @@ def fetch_prices(client, codes, box):
         time.sleep(0.2)
         one(code)
 
-def live_prices(codes):
+def live_prices(codes, group="kr"):
     """가지고 있는 시세를 바로 돌려주고 새 시세는 뒤에서 받음. 화면이 기다리지 않게.
     90초 넘은 시세는 쓰지 않고 새로 받을 때까지 기다림. 여러 화면을 열어도 4초에 한 번만 조회"""
-    client, box = get_kis_client(), price_box()
+    client, box = get_kis_client(), price_box(group)
     fresh = lambda: {c: box["data"][c] for c in codes if c in box["data"] and time.time() - box["data"][c][1] < 90}
     have = fresh()
     # 처음 보는 종목이거나 쓸 시세가 하나도 없을 때만 기다림
@@ -1476,19 +1530,374 @@ def change_password():
             st.session_state.update(my_ok=login_box()["round"], pw_no=st.session_state.get("pw_no", 0) + 1, pw_said=True)
             st.rerun(scope="fragment")
 
+def login(where):
+    """비밀번호를 맞게 적었으면 True. 한 화면에서 들어가면 다른 화면도 열림"""
+    if st.session_state.get("my_ok") == login_box()["round"]:
+        return True
+    with st.form(f"{where}_login"):
+        pw = st.text_input("비밀번호", type="password", autocomplete="current-password")
+        go = st.form_submit_button("열기")
+    if go and check_password(pw):
+        st.session_state["my_ok"] = login_box()["round"]
+        st.rerun()
+    return False
+
+# ═══════════════════════════════════════════════════════════
+#   미국주식 모으기
+# ═══════════════════════════════════════════════════════════
+NEW_YORK = ZoneInfo("America/New_York")
+US_FAMOUS = {"엔비디아": "NVDA", "애플": "AAPL", "마이크로소프트": "MSFT", "알파벳 A (구글)": "GOOGL", "알파벳 C (구글)": "GOOG", "아마존": "AMZN", "메타": "META",
+             "테슬라": "TSLA", "브로드컴": "AVGO", "TSMC": "TSM", "팔란티어": "PLTR", "AMD": "AMD", "넷플릭스": "NFLX", "마이크론": "MU", "인텔": "INTC",
+             "일라이 릴리": "LLY", "버크셔 해서웨이 B": "BRK/B", "코카콜라": "KO", "코스트코": "COST", "월마트": "WMT", "JP모건": "JPM", "비자": "V", "리얼티인컴": "O",
+             "S&P500 (VOO)": "VOO", "S&P500 (SPY)": "SPY", "S&P500 (IVV)": "IVV", "S&P500 (SPYM)": "SPYM", "나스닥100 (QQQ)": "QQQ", "나스닥100 (QQQM)": "QQQM",
+             "나스닥100 3배 (TQQQ)": "TQQQ", "나스닥100 2배 (QLD)": "QLD", "배당성장 (SCHD)": "SCHD", "커버드콜 (JEPI)": "JEPI", "커버드콜 (JEPQ)": "JEPQ",
+             "반도체 (SMH)": "SMH", "반도체 (SOXX)": "SOXX", "반도체 3배 (SOXL)": "SOXL", "미국 전체 (VTI)": "VTI", "전세계 (VT)": "VT", "성장주 (VUG)": "VUG",
+             "기술주 (XLK)": "XLK", "기술주 (VGT)": "VGT", "금 (GLD)": "GLD", "금 (IAU)": "IAU", "장기국채 (TLT)": "TLT", "비트코인 (IBIT)": "IBIT"}
+US_UNITS = {"원": "krw", "달러": "usd", "주": "share"}
+
+@st.cache_data(ttl=86400, show_spinner="미국 종목 목록을 받는 중...")
+def load_us_codes():
+    """한국투자증권이 공개하는 미국 종목 파일: {티커: [거래소, 이름]}"""
+    out = {}
+    for market in ("nas", "nys", "ams"):
+        r = requests.get(f"https://new.real.download.dws.co.kr/common/master/{market}mst.cod.zip", timeout=20)
+        r.raise_for_status()
+        with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+            text = z.read(z.namelist()[0]).decode("cp949", errors="ignore")
+        for line in text.splitlines():
+            x = [c.strip() for c in line.split("\t")]
+            if len(x) > 8 and x[4] and x[8] in ("2", "3"):
+                out.setdefault(x[4].upper(), [market.upper(), x[6] or x[7]])
+    return out
+
+def find_us(text, codes):
+    """고르거나 적은 글자로 종목을 찾음: ([티커들], 이름)"""
+    text = str(text or "").strip()
+    known = {f"{k} · {v}": (k, v) for k, v in US_FAMOUS.items()}
+    if text in known:
+        name, sym = known[text]
+        return ([sym] if sym in codes else []), re.sub(r"\s*\([A-Z]+\)$", "", name)
+    sym = text.split("·")[-1].strip().upper().replace(".", "/")
+    if sym in codes:
+        return [sym], codes[sym][1]
+    key = flat(text)
+    same = [s for s, v in codes.items() if flat(v[1]) == key] or [s for s, v in codes.items() if len(key) > 1 and key in flat(v[1])]
+    return same, codes[same[0]][1] if len(same) == 1 else ""
+
+def load_us():
+    load_rows()
+    items = store_state().get("usa")
+    if items is None:
+        raise StoreError("저장된 미국주식을 열지 못했어요. 잠시 뒤 다시 해 주세요.")
+    return [dict(x) for x in items]
+
+def save_us(items):
+    if not store_state()["id"]:
+        save_rows(load_rows()[0])
+    state = store_state()
+    with state["lock"]:
+        text = _box().encrypt(json.dumps(items, ensure_ascii=False).encode()).decode()
+        _github("PATCH", f"/gists/{state['id']}", json={"files": {"usa.txt": {"content": text}}})
+        state["usa"] = items
+
+def store_us(items, message):
+    try:
+        before = load_us()
+        save_us(items)
+    except StoreError as e:
+        st.error(str(e))
+        return
+    st.session_state.update(us_undo=before, us_said=message, us_no=st.session_state.get("us_no", 0) + 1)
+    st.rerun()
+
+def us_day(opened):
+    """뉴욕 날짜. opened면 오늘 장이 열렸을 때, 아니면 끝났을 때부터 오늘로 침"""
+    now = dt.now(NEW_YORK)
+    if now.time() < (datetime.time(9, 30) if opened else datetime.time(16, 15)):
+        now -= datetime.timedelta(days=1)
+    return now.strftime("%Y%m%d")
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _us_days(code, until):
+    client = get_kis_client()
+    days = client.get_us_daily(code) if client.authenticate() else []
+    if not days:
+        raise ValueError("no data")  # 실패는 기억하지 않음
+    return days
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _fx_days(until):
+    client = get_kis_client()
+    days = client.get_fx_daily() if client.authenticate() else {}
+    if not days:
+        raise ValueError("no data")
+    return days
+
+def grow(x, days, fx_days, fx, until):
+    """매일 모으기로 산 것을 더함: (수량, 산 돈(달러), 더한 날 수, 마지막 날). 산 가격은 그날 시가와 종가의 가운데"""
+    qty, cost, n, last = x["qty"], x["cost"], 0, x["since"]
+    if x["on"] and x["amount"]:
+        for d in days:
+            if not x["since"] < d["date"] <= until:
+                continue
+            rate = fx
+            if x["kind"] == "krw" and fx_days:
+                rate = fx_days.get(d["date"]) or fx_days.get(max((k for k in fx_days if k <= d["date"]), default=""), fx)
+            if x["kind"] == "krw" and not rate:
+                break
+            usd = x["amount"] * d["price"] if x["kind"] == "share" else x["amount"] / rate if x["kind"] == "krw" else x["amount"]
+            qty, cost, n, last = qty + usd / d["price"], cost + usd, n + 1, d["date"]
+    return qty, cost, n, last
+
+def us_code(x):
+    return f"US:{x['exch']}:{x['sym']}"
+
+def grown_us(items):
+    """(오늘까지 모은 것을 더한 목록, 시세, 환율, 계산 못 한 종목들). 시세를 못 받으면 시세는 None"""
+    prices = live_prices(tuple(sorted({us_code(x) for x in items})), "us") if items else {}
+    fx = next((p["fx"] for p, _ in sorted((prices or {}).values(), key=lambda v: -v[1]) if p.get("fx")), 0)
+    until, fx_days = us_day(False), {}
+    if not fx or any(x["on"] and x["kind"] == "krw" for x in items):
+        try:
+            fx_days = _fx_days(until)
+        except Exception:
+            pass
+    fx = fx or (fx_days[max(fx_days)] if fx_days else 0)
+    need = sorted({us_code(x) for x in items if x["on"] and x["amount"] and x["since"] < until})
+    def get(code):
+        try:
+            return _us_days(code, until)
+        except Exception:
+            return None
+    history = {c: get(c) for c in need}
+    out, lost = [], []
+    for x in items:
+        code = us_code(x)
+        if code in need and history[code] is None:
+            lost.append(x["name"])
+        qty, cost, n, last = grow(x, history.get(code) or [], fx_days, fx, until)
+        out.append({**x, "qty": qty, "cost": cost, "days": n, "last": last})
+    return out, prices, fx, lost
+
+def qty_text(q):
+    return f"{q:,.6f}".rstrip("0").rstrip(".") or "0"
+
+def plan_text(x):
+    if not x["amount"]:
+        return ""
+    amount = f"{x['amount']:,.0f}원" if x["kind"] == "krw" else f"${x['amount']:,.2f}" if x["kind"] == "usd" else f"{qty_text(x['amount'])}주"
+    return f"매일 {amount}씩" + ("" if x["on"] else " (쉬는 중)")
+
+def us_avg(avg, code):
+    """평균가를 원화로 적었으면 달러로 바꿈 (지금 가격의 100배가 넘으면 원화로 봄)"""
+    client = get_kis_client()
+    p = client.get_price(code) if client.authenticate() else None
+    return avg / p["fx"] if p and p.get("fx") and avg > p["price"] * 100 else avg
+
+@st.fragment
+def edit_us():
+    said = st.session_state.pop("us_said", None)
+    slot = st.container()  # 알림이 생겨도 펼친 칸이 닫히지 않게
+    if said:
+        slot.success(said)
+    with st.expander("➕ 모으기 추가 · 고치기"):
+        try:
+            items, kr = load_us(), load_rows()[0]
+        except StoreError as e:
+            st.error(str(e))
+            return
+        no = st.session_state.get("us_no", 0)
+        what = st.radio("할 일", ["추가", "고치기"], horizontal=True, label_visibility="collapsed", key="us_what") if items else "추가"
+        if what == "추가":
+            used = [f"{x['name']} · {x['sym']}" for x in items]
+            options = list(dict.fromkeys(used + [f"{k} · {v}" for k, v in US_FAMOUS.items()]))
+            with st.form(f"us_add_{no}", border=False):
+                try:
+                    text = st.selectbox("종목", options, index=None, placeholder="고르거나 티커를 적어요 (예: NVDA)", accept_new_options=True)
+                except TypeError:  # 옛날 Streamlit
+                    text = st.text_input("종목 (티커)", placeholder="예: NVDA")
+                broker, account = pick_acc(items + kr, st.session_state.get("us_acc", ""))
+                c1, c2 = st.columns([2, 1])
+                amount = c1.number_input("매일 모으는 금액", min_value=0.0, value=None, step=1.0, format="%g", placeholder="예: 10000")
+                unit = c2.selectbox("단위", list(US_UNITS))
+                c3, c4 = st.columns(2)
+                qty = c3.number_input("지금 가진 수량 (주)", min_value=0.0, value=None, step=0.000001, format="%.6f", placeholder="예: 1.234567")
+                avg = c4.number_input("평균 매수가", min_value=0.0, value=None, step=0.01, format="%.4f", placeholder="달러나 원")
+                go = st.form_submit_button("추가하기", type="primary", use_container_width=True)
+            st.caption("수량은 소수점까지 그대로 적어요. 오늘 처음 모으기 시작했으면 비워 두세요. 평균 매수가는 달러로 적고, 앱에 원화로만 나오면 원화로 적어도 돼요.")
+            if go:
+                try:
+                    codes = load_us_codes()
+                except Exception:
+                    st.error("미국 종목 목록을 받지 못했어요. 잠시 뒤 다시 해 주세요.")
+                    return
+                found, name = find_us(text, codes)
+                acc = join_acc(broker, account)
+                if not text:
+                    st.error("종목을 골라 주세요.")
+                elif not found:
+                    st.error("그 종목을 찾지 못했어요. 티커로 적어 주세요. 예: 엔비디아는 NVDA")
+                elif len(found) > 1:
+                    st.warning("여러 종목이 있어요. 이 가운데 티커를 적어 주세요: " + ", ".join(f"{codes[s][1]} {s}" for s in found[:8]))
+                elif not broker:
+                    st.error("증권사를 골라 주세요.")
+                elif bool(qty) != bool(avg):
+                    st.error("수량과 평균 매수가는 둘 다 적거나 둘 다 비워 주세요.")
+                elif not amount and not qty:
+                    st.error("매일 모으는 금액이나 지금 가진 수량을 적어 주세요.")
+                elif any(x["sym"] == found[0] and flat(x["acc"]) == flat(acc) for x in items):
+                    st.error("이 계좌에 이미 있는 종목이에요. '고치기'에서 바꿔 주세요.")
+                else:
+                    x = {"sym": found[0], "exch": codes[found[0]][0], "name": name, "acc": acc, "qty": float(qty or 0), "cost": 0.0,
+                         "since": us_day(True), "amount": float(amount or 0), "kind": US_UNITS[unit], "on": bool(amount)}
+                    x["cost"] = x["qty"] * us_avg(avg, us_code(x)) if qty else 0.0
+                    st.session_state["us_acc"] = acc  # 다음 추가 때 같은 계좌가 골라져 있게
+                    store_us(items + [x], f"{acc}에 {name}을(를) 추가했어요. {plan_text(x)}")
+        else:
+            now = grown_us(items)[0]
+            i = st.selectbox("고칠 종목", range(len(items)), key=f"us_which_{no}",
+                             format_func=lambda i: f"{items[i]['name']}, {split_acc(items[i]['acc'])[0]} {acc_label(split_acc(items[i]['acc'])[1])}")
+            old, x = items[i], now[i]
+            avg0 = round(x["cost"] / x["qty"], 4) if x["qty"] else 0.0
+            with st.form(f"us_edit_{no}_{i}", border=False):
+                c1, c2 = st.columns([2, 1])
+                amount = c1.number_input("매일 모으는 금액", min_value=0.0, value=float(x["amount"]), step=1.0, format="%g")
+                unit = c2.selectbox("단위", list(US_UNITS), index=list(US_UNITS.values()).index(x["kind"]))
+                on = st.toggle("모으는 중 (끄면 잠시 쉬기)", value=x["on"])
+                c3, c4 = st.columns(2)
+                qty = c3.number_input("수량 (주)", min_value=0.0, value=round(x["qty"], 6), step=0.000001, format="%.6f")
+                avg = c4.number_input("평균 매수가", min_value=0.0, value=avg0, step=0.01, format="%.4f")
+                broker, account = pick_acc(items + kr, x["acc"])
+                c5, c6 = st.columns(2)
+                keep = c5.form_submit_button("고친 내용 저장", type="primary", use_container_width=True)
+                drop = c6.form_submit_button("이 종목 지우기", use_container_width=True)
+            st.caption("수량과 평균 매수가는 저절로 계산한 값이에요. 가끔 증권사 앱의 숫자로 고쳐 주시면 정확해져요.")
+            if drop:
+                store_us(items[:i] + items[i + 1:], f"{x['name']}을(를) 지웠어요.")
+            elif keep:
+                changed = abs(qty - round(x["qty"], 6)) > 1e-9 or abs(avg - avg0) > 1e-9
+                if qty and not avg:
+                    st.error("평균 매수가를 적어 주세요.")
+                else:
+                    new = {**old, "amount": float(amount), "kind": US_UNITS[unit], "on": bool(on and amount), "acc": join_acc(broker, account),
+                           "qty": x["qty"], "cost": x["cost"], "since": x["last"]}
+                    if changed:
+                        new.update(qty=float(qty), cost=qty * us_avg(avg, us_code(x)) if avg != avg0 else qty * avg0, since=us_day(True))
+                    elif not (old["on"] and old["amount"]):
+                        new["since"] = us_day(True)  # 쉬던 날은 모으지 않은 것으로
+                    store_us(items[:i] + [new] + items[i + 1:], f"{x['name']}을(를) 고쳤어요.")
+        if st.session_state.get("us_undo") is not None and st.button("↩️ 방금 바꾼 것 되돌리기", key="us_undo_go"):
+            store_us(st.session_state["us_undo"], "되돌렸어요.")
+
+def us_open():
+    now = dt.now(NEW_YORK)
+    return now.weekday() < 5 and datetime.time(4, 0) <= now.time() <= datetime.time(20, 0)
+
+@st.fragment(run_every=10 if us_open() else 60)
+def show_us():
+    try:
+        saved = load_us()
+    except StoreError as e:
+        st.error(str(e))
+        return
+    if not saved:
+        st.info("아직 종목이 없어요. 위의 '➕ 모으기 추가 · 고치기'를 눌러 넣어 주세요.")
+        return
+    items, prices, fx, lost = grown_us(saved)
+    if prices is None:
+        st.error("한국투자증권 인증에 실패했어요. 1분 뒤 저절로 다시 시도해요.")
+        return
+    if not fx:
+        st.error("환율을 받지 못했어요. 잠시 뒤 저절로 다시 시도해요.")
+        return
+    if any(x["days"] >= 30 for x in items) and not lost:  # 가끔 저장해 두어 오래된 날도 빠지지 않게
+        try:
+            save_us([{**old, "qty": x["qty"], "cost": x["cost"], "since": x["last"]} for old, x in zip(saved, items)])
+        except StoreError:
+            pass
+    got = max((t for _, t in prices.values()), default=time.time())
+    for x in items:
+        x["p"] = prices.get(us_code(x), (None, 0))[0]
+        x["broker"], x["account"] = split_acc(x["acc"])
+    brokers = sorted({x["broker"] for x in items})
+    if len(brokers) > 1:
+        pick = st.pills("증권사", ["전체"] + brokers, default="전체", key="us_broker", label_visibility="collapsed")
+        if pick in brokers:
+            items = [x for x in items if x["broker"] == pick]
+    merge = len({x["sym"] for x in items}) < len(items) and st.toggle("같은 종목 합쳐 보기", key="us_merge")
+    ok = [x for x in items if x["p"]]
+    value, cost = sum(x["qty"] * x["p"]["price"] for x in ok) * fx, sum(x["cost"] for x in ok) * fx
+    today, gain = sum(x["qty"] * x["p"]["diff"] for x in ok) * fx, value - cost
+    daily = sum(x["amount"] * (1 if x["kind"] == "krw" else fx if x["kind"] == "usd" else fx * x["p"]["price"] if x["p"] else 0) for x in items if x["on"])
+    def cell(label, text, sub="", v=0):
+        return (f"<div style='flex:1 1 0;min-width:0;padding:9px 12px'><div style='display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:0 8px'>"
+                f"<span style='font-size:15px;opacity:.75;white-space:nowrap'>{label}</span>"
+                f"<b style='font-size:clamp(16px,4.4vw,21px);margin-left:auto;white-space:nowrap;color:{color(v) if v else 'inherit'}'>{text}</b></div>"
+                f"<div style='font-size:12px;text-align:right;min-height:18px;color:{color(v)}'>{sub}</div></div>")
+    def pair(a, b):
+        return f"<div style='display:flex;border-top:1px solid #94a3b833'>{a}<div style='width:1px;background:#94a3b833'></div>{b}</div>"
+    st.markdown("<div style='border:1px solid #94a3b855;border-radius:12px;overflow:hidden'>"
+                "<div style='display:grid;grid-template-columns:1fr auto 1fr;align-items:baseline;gap:8px;padding:12px'><b style='font-size:17px;white-space:nowrap'>총 손익</b>"
+                f"<div style='display:flex;flex-wrap:wrap;justify-content:center;align-items:baseline;gap:0 10px'><b style='font-size:clamp(20px,6vw,28px);white-space:nowrap;color:{color(gain)}'>{gain:+,.0f}원</b>"
+                f"<span style='font-size:clamp(14px,4vw,18px);white-space:nowrap;color:{color(gain)}'>{gain / cost * 100 if cost else 0:+.2f}%</span></div><span></span></div>"
+                + pair(cell("총 매입", f"{cost:,.0f}", f"${cost / fx:,.2f}"), cell("총 평가", f"{value:,.0f}", f"${value / fx:,.2f}"))
+                + pair(cell("하루 모으기", f"{daily:,.0f}", f"{sum(x['on'] for x in items)}개 모으는 중"),
+                       cell("오늘의 변동", f"{today:+,.0f}", f"{today / (value - today) * 100:+.2f}%" if value - today > 0 else "", today))
+                + "</div>", unsafe_allow_html=True)
+    groups = {}
+    for x in items:
+        groups.setdefault("" if merge else f"{x['broker']} {acc_label(x['account'])}", []).append(x)
+    worth = lambda rows: sum(x["qty"] * x["p"]["price"] for x in rows if x["p"])
+    for title, rows in sorted(groups.items(), key=lambda g: -worth(g[1])):
+        if title:
+            v, c = worth(rows) * fx, sum(x["cost"] for x in rows if x["p"]) * fx
+            st.markdown("<div style='display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 10px;background:#94a3b822;border-radius:10px;padding:8px 10px;margin-top:6px'>"
+                        f"<b style='font-size:16px'>🏦 {html.escape(title)}</b>" + (f"<span style='font-size:15px;margin-left:auto'>{v:,.0f}원 <b style='color:{color(v - c)}'>{v - c:+,.0f}원"
+                        + (f" ({(v / c - 1) * 100:+.1f}%)" if c else "") + "</b></span>" if len(groups) > 1 else "") + "</div>", unsafe_allow_html=True)
+        else:
+            both = {}
+            for x in rows:
+                y = both.setdefault(x["sym"], {**x, "qty": 0, "cost": 0, "days": 0, "who": []})
+                y["qty"], y["cost"] = y["qty"] + x["qty"], y["cost"] + x["cost"]
+                y["who"].append(x["broker"])
+            rows = list(both.values())
+        for x in sorted(rows, key=lambda x: -worth([x])):
+            avg = x["cost"] / x["qty"] if x["qty"] else 0
+            info = f"{qty_text(x['qty'])}주" + (f", 평균 ${avg:,.2f}" if avg else "")
+            note = "·".join(dict.fromkeys(x["who"])) if "who" in x else plan_text(x) + (f", {x['days']}일치 더함" if x["days"] else "")
+            if x["p"]:
+                p, v = x["p"], x["qty"] * x["p"]["price"] * fx
+                g = v - x["cost"] * fx
+                right = (f"<div style='font-size:20px;font-weight:700'>${p['price']:,.2f} <span style='font-size:14px;color:{color(p['pct'])}'>{p['pct']:+.2f}%</span></div>"
+                         + (f"<div style='font-size:15px;font-weight:600;color:{color(g)}'>{g:+,.0f}원 ({(p['price'] / avg - 1) * 100:+.1f}%)</div>" if avg else ""))
+                sums = (f"<div style='flex-basis:100%;display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 10px;font-size:14px'><span><span style='opacity:.65'>총 매입</span> <b>{x['cost'] * fx:,.0f}원</b></span>"
+                        f"<span><span style='opacity:.65'>총 평가</span> <b>{v:,.0f}원</b></span></div>")
+            else:
+                right, sums = "<div style='color:#94a3b8'>시세를 못 받았어요</div>", ""
+            st.markdown(f"<div style='display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 8px;padding:8px 2px;border-bottom:1px solid #94a3b855'>"
+                        f"<div><div style='font-size:17px;font-weight:700'>{html.escape(x['name'])} <span style='font-size:13px;opacity:.6'>{html.escape(x['sym'])}</span></div>"
+                        f"<div style='font-size:13px;opacity:.7'>{info}</div><div style='font-size:13px;color:#f59e0b'>{html.escape(note)}</div></div>"
+                        f"<div style='text-align:right;margin-left:auto'>{right}</div>{sums}</div>", unsafe_allow_html=True)
+    miss = [x["name"] for x in items if not x["p"]]
+    st.caption(f"{dt.fromtimestamp(got, KST):%m월 %d일 %H:%M:%S} 기준, 환율 {fx:,.1f}원. 모은 수량은 미국 장이 끝난 날마다 그날 가격으로 어림해 더한 것이라 증권사 앱과 조금 다를 수 있어요. "
+               "원화 금액은 모두 지금 환율로 바꾼 것이라 환율로 생긴 손익은 들어 있지 않아요."
+               + (f" 시세가 없는 종목은 합계에서 뺐어요: {', '.join(miss)}." if miss else "") + (f" 모은 수량을 아직 못 더한 종목: {', '.join(lost)}." if lost else ""))
+
+def us_tab():
+    if len(MY_PASSWORD) < 6 or not GIST_TOKEN:
+        st.info("먼저 '내 종목'에서 비밀번호와 저장 공간을 연결해 주세요.")
+        return
+    if login("us"):
+        edit_us()
+        show_us()
+
 def my_stocks_tab():
     if len(MY_PASSWORD) < 6:
         st.warning("먼저 비밀번호를 정해 주세요. 이 주소를 아는 사람이 내 종목을 볼 수 없게 막아 줘요.")
         st.code('MY_PASSWORD = "6자 이상으로 직접 정한 비밀번호"\nMY_STOCKS = """\n종목명, 코드, 수량, 평균매수가, 계좌\n"""', language="toml")
         return
-    if st.session_state.get("my_ok") != login_box()["round"]:
-        with st.form("my_login"):
-            pw = st.text_input("비밀번호", type="password", autocomplete="current-password")
-            go = st.form_submit_button("열기")
-        if not go or not check_password(pw):
-            return
-        st.session_state["my_ok"] = login_box()["round"]
-        st.rerun()
+    if not login("my"):
+        return
     edit_stocks()
     show_live()
     change_password()
@@ -1502,9 +1911,11 @@ if not APP_KEY or not APP_SECRET:
 else:
     with keyed("home_link"):
         st.link_button("← 자산노트로 돌아가기", HOME_URL)
-    tab0, tab2, tab1, tab3 = st.tabs(["💼 내 종목", "📈 BB3+MACD", "🚀 급등", "💰 거래대금"])
+    tab0, tab4, tab2, tab1, tab3 = st.tabs(["💼 내 종목", "🌎 미국", "📈 BB3+MACD", "🚀 급등", "💰 거래대금"])
     with tab0:
         my_stocks_tab()
+    with tab4:
+        us_tab()
     with tab1:
         gain_tab()
     with tab2:
