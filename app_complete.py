@@ -14,6 +14,8 @@ import re
 import html
 import io
 import threading
+import difflib
+import unicodedata
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
@@ -572,6 +574,250 @@ def store(rows, message):
     st.session_state["form_no"] = st.session_state.get("form_no", 0) + 1
     st.rerun()
 
+# ═══════════════════════════════════════════════════════════
+#   잔고 화면 캡처 읽기
+# ═══════════════════════════════════════════════════════════
+NOT_NAMES = {"현금", "신용", "종목", "종목명", "주식", "잔고", "주식잔고", "평가", "평가손익", "손익", "손익률", "수익률", "수량", "잔고수량", "보유", "보유수량",
+             "매입", "매입가", "매입금액", "평균", "평균가", "평균단가", "평가금액", "현재가", "금액", "합계", "총", "예수금", "보유비중", "비중", "국내", "해외", "전체"}
+
+def ocr_lines(raw):
+    """캡처를 읽어 [(세로 위치, 줄 높이, [낱말])]"""
+    import pytesseract
+    from PIL import Image, ImageOps
+    img = ImageOps.exif_transpose(Image.open(io.BytesIO(raw))).convert("RGB")
+    img.thumbnail((4000, 8000))
+    # 배경색과 다를수록 진하게: 어두운 화면이나 빨강, 파랑 글씨도 검은 글씨처럼 읽힘
+    small = img.resize((max(img.width // 4, 1), max(img.height // 4, 1)), Image.NEAREST).quantize(16, dither=Image.Dither.NONE)
+    back = small.getpalette()[max(small.getcolors())[1] * 3:][:3]
+    diff = np.abs(np.asarray(img).astype(np.int16) - np.array(back, dtype=np.int16)).max(axis=2)
+    img = Image.fromarray((255 - np.clip(diff * 1.5, 0, 255)).astype(np.uint8))
+    scale = 1.0
+    if img.height > img.width:
+        scale = 1170 / img.width
+    elif img.width < 2000:
+        scale = min(2000 / img.width, 2.5)
+    if img.width * img.height * scale ** 2 > 2.4e7:
+        scale = (2.4e7 / (img.width * img.height)) ** 0.5
+    img = img.resize((round(img.width * scale), round(img.height * scale)), Image.LANCZOS)
+    d = pytesseract.image_to_data(img, lang="kor+eng", config="--psm 6", output_type=pytesseract.Output.DICT, timeout=60)
+    lines = {}
+    for i, word in enumerate(d["text"]):
+        if word.strip():
+            lines.setdefault((d["block_num"][i], d["par_num"][i], d["line_num"][i]), []).append(
+                (d["left"][i], d["top"][i] + d["height"][i] / 2, d["height"][i], word.strip()))
+    out = []
+    for ws in lines.values():
+        ws.sort()
+        out.append((sorted(w[1] for w in ws)[len(ws) // 2], sorted(w[2] for w in ws)[len(ws) // 2], [w[3] for w in ws]))
+    return sorted(out)
+
+def read_numbers(words):
+    """줄에서 숫자를 뽑음: [(값, 종류, 부호가 적혀 있는지)]. 종류는 n(숫자), q(38주), %"""
+    out = []
+    for w in [" ".join(words)]:
+        for m in re.finditer(r"([+\-−–]?)(\d{1,3}(?:[.,]\d{3})+(?:\.\d{1,2})?(?!\d)|\d{1,3}(?:,\d{3})+(?=\d(?:\D|$))|\d+(?:\.\d+)?)(?:\s*(%)|\s?(주)(?![가-힣]))?", w):
+            sign, body, unit = m[1], m[2], m[3] or m[4]
+            if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", body):
+                v = float(re.sub(r"[.,]", "", body))
+                kind = "q" if unit == "주" else "n"
+            else:
+                v = float(body.replace(",", ""))
+                kind = "%" if unit == "%" or ("." in body and "," not in body) else "q" if unit == "주" else "n"
+            out.append((-v if sign in ("-", "−", "–") else v, kind, bool(sign)))
+    return out
+
+def jamo(s):
+    return unicodedata.normalize("NFD", s)
+
+def match_name(words, names):
+    """줄 앞쪽 낱말에서 종목 이름을 찾음: (이름, 확실한지) 또는 None. names는 {붙여 쓴 이름: 이름}"""
+    text = []
+    for w in words:
+        if re.fullmatch(r"[+\-−–]?[\d.,]*\d{3,}[\d.,]*(원|주|%)?|[+\-−–(]?[\d.,]+[%주)]*\)?", w) and not (text and re.fullmatch(r"\d{2,3}", w)):
+            if text:
+                break
+            continue
+        w = re.sub(r"[^0-9A-Za-z가-힣&.\-+]", "", w)
+        if w and w not in NOT_NAMES:
+            text.append(w)
+    text = text[:7]
+    for size in range(len(text), 0, -1):  # 그대로 있는 이름을 긴 것부터
+        for i in range(len(text) - size + 1):
+            s = flat("".join(text[i:i + size]))
+            if s in names and len(s) > 1:
+                return names[s], True
+    best = (0, None)
+    for size in range(min(len(text), 5), 0, -1):
+        for i in range(len(text) - size + 1):
+            s = flat("".join(text[i:i + size])).strip(".-+")
+            if len(s) < 3 or not re.search(r"[A-Z가-힣]", s):
+                continue
+            part = [n for n in names if n.startswith(s) or n.endswith(s)] if len(s) >= 4 else []
+            if part:  # 뒤가 잘렸거나 앞 글자를 못 읽은 이름
+                best = max(best, (0.8 + 0.1 * len(s) / len(min(part, key=len)), names[min(part, key=len)]))
+            for n in names:
+                if abs(len(n) - len(s)) <= 2 and len(set(n) & set(s)) * 2 >= len(set(s)) - 1:
+                    r = difflib.SequenceMatcher(None, jamo(s), jamo(n), autojunk=False).ratio()
+                    if r > max(best[0], 0.79):
+                        best = (r, names[n])
+    return (best[1], False) if best[1] else None
+
+def solve_holding(nums, live=None):
+    """숫자들 가운데 수량과 평균 매수가를 찾음. 수량 x 가격 = 금액이 맞는 짝을 고름: (점수, 수량, 평균가, 확실한지)"""
+    ns = [(abs(v), v, signed, kind) for v, kind, signed in nums if kind != "%" and v]
+    # "3주"의 주를 숫자 4로 잘못 읽은 경우
+    ns += [(float(int(v) // 10), v, False, "4") for v, _, signed, kind in ns[:] if kind == "n" and not signed and v == int(v) and v % 10 == 4 and 10 <= v < 1e5]
+    pcts = [(v, signed) for v, kind, signed in nums if kind == "%"]
+    near = lambda x, y, tol: abs(x - y) <= max(tol, y * 0.0004)
+    found, tagged = {}, any(k == "q" for *_, k in ns)  # "38주"처럼 적힌 수량이 있으면 그것만
+    for iq, (q, _, sq, kq) in enumerate(ns):
+        if q != int(q) or not 1 <= q <= 1e7 or sq or (tagged and kq != "q"):
+            continue
+        rest = [(i, *x) for i, x in enumerate(ns) if i != iq]
+        avgs = [(a, i, "") for i, a, _, s, k in rest if a >= 50 and not s and k in "n"]
+        prices = [(p, i, "") for i, p, _, s, k in rest if p >= 50 and k in "n"]
+        prices += [(live, -1, "")] if live else []
+        prices += [(v / q, i, "v") for i, v, _, s, k in rest if v / q >= 50 and k == "n" and not s]
+        avgs += [(m / q, i, "m") for i, m, _, s, k in rest if m / q >= 50 and k == "n" and not s]
+        avgs += [((v - g) / q, ig, "g") for i, v, _, s, _ in rest if not s for ig, _, g0, _, _ in rest if ig != i for g in (g0, -g0) if v > abs(g) and (v - g) / q >= 50]
+        for a, ia, da in avgs:
+            for p, ip, dp in prices:
+                if ia == ip and not da and not dp:
+                    continue
+                proof = 0  # 평균가가 맞다는 증거: 매입금액, 손익, 수익률
+                used, score, gain = {iq, ia if not da else -9, ip if not dp else -9}, 0, (p - a) * q
+                hit = lambda want, tol: next((x for x in rest if x[0] not in used and near(x[1], want, tol)), None)
+                for skip, want, tol in ((dp == "v", q * p, 1), (da == "m", q * a, q * 0.5 + 1)):
+                    x = None if skip else hit(want, tol)
+                    if x:
+                        score += 2
+                        used.add(x[0])  # 숫자 하나를 두 번 쓰지 않음
+                        proof += want == q * a and a != p
+                g = next((x for x in rest if x[0] not in used and abs(x[1] - abs(gain)) <= max(q * 0.5 + 2, q * p * 0.003)), None) if abs(gain) > q * p * 0.004 else None
+                if g and da != "g":
+                    score += 2 if g[3] and (g[2] > 0) == (gain > 0) else (1.5 if gain > 0 else 0.5) if not g[3] else -1
+                    proof += not g[3] or (g[2] > 0) == (gain > 0)
+                rate = (p / a - 1) * 100
+                r = next((x for x in pcts if abs(abs(x[0]) - abs(rate)) <= 0.36), None)
+                if r and abs(rate) > 0.4:
+                    proof += not r[1] or (r[0] > 0) == (rate > 0)
+                    score += (1 if rate > 0 else 0.5) if not r[1] else 2 if (r[0] > 0) == (rate > 0) else -2
+                score += kq == "q"
+                if live:
+                    score += 1 if abs(p / live - 1) < 0.03 else -1 if abs(p / live - 1) > 0.35 else 0
+                score -= 0.3 * (kq == "4") + 0.3 * bool(da) + 0.1 * bool(dp)
+                key = (int(q), round(a))
+                if score > found.get(key, (-9,))[0]:
+                    found[key] = (score, int(q), round(a, 2) if not da else round(a), proof)
+    if not found:
+        return None
+    top = sorted(found.values(), reverse=True)
+    # 반올림 차이뿐인 답은 같은 답으로 봄
+    rival = next((x[0] for x in top[1:] if x[1] != top[0][1] or abs(x[2] / top[0][2] - 1) > 0.001), -9)
+    return (*top[0][:3], top[0][3] > 0 and top[0][0] >= 3 and top[0][0] - rival >= 0.6)
+
+def read_holdings(lines, codes, price=lambda codes: {}):
+    """캡처 줄들에서 [{name, code, qty, avg, sure}]"""
+    names = {flat(n): n for n in codes}
+    marks = []
+    for i, (y, h, words) in enumerate(lines):
+        got = match_name(words, names)
+        if got:
+            marks.append((i, y, h, *got))
+    # 이름이 숫자 줄과 나란할 때와, 숫자 두 줄의 가운데 있을 때를 모두 해 보고 잘 맞는 쪽을 씀
+    best, live = (-1, []), price(sorted({codes[m[3]] for m in marks}))
+    gaps = sorted(b[1] - a[1] for a, b in zip(marks, marks[1:]))
+    pitch = gaps[len(gaps) // 2] if gaps else (marks[0][2] * 5 if marks else 0)
+    for shift in (0, pitch / 2):
+        rows, total = [], 0
+        for k, (i, y, h, name, exact) in enumerate(marks):
+            end = marks[k + 1][1] if k + 1 < len(marks) else y + max(pitch, h * 9)
+            nums = []
+            for j, (yy, hh, words) in enumerate(lines):
+                if y - shift - h * 0.6 <= yy < end - shift - h * 0.6:
+                    if j == i:  # 이름 속 숫자(KODEX 200)는 뺌
+                        words = words[:]
+                        for d in re.findall(r"\d+", name):
+                            if d in words[:4]:
+                                words.remove(d)
+                    nums += read_numbers(words)
+            code = codes[name]
+            s = solve_holding(nums, live.get(code))
+            if s and (exact or s[0] >= 2.5):
+                total += s[0] * (1 if s[3] else 0.5)
+                rows.append({"name": name, "code": code, "qty": s[1] if s[0] >= 2.5 else 0, "avg": s[2] if s[0] >= 2.5 else 0,
+                             "sure": s[3] and (exact or s[0] >= 4)})
+            elif exact and nums:
+                rows.append({"name": name, "code": code, "qty": 0, "avg": 0, "sure": False})
+        if total > best[0]:
+            best = (total, rows)
+    out = {}
+    for r in best[1]:  # 같은 종목이 두 번 잡히면 확실한 것만
+        old = out.get(r["code"])
+        if not old or r["sure"] > old["sure"] or (not old["qty"] and r["qty"]):
+            out[r["code"]] = r
+    return list(out.values())
+
+@st.cache_data(ttl=600, max_entries=10, show_spinner="캡처를 읽는 중이에요. 몇 초 걸려요...")
+def read_shot(raw):
+    """캡처 한 장 읽기. 캡처는 저장하지 않고 읽은 결과만 잠깐 기억"""
+    def price(codes):
+        client, box = get_kis_client(), {"data": {}}
+        if codes and client.authenticate():
+            fetch_prices(client, codes, box)
+        return {c: v[0]["price"] for c, v in box["data"].items()}
+    return read_holdings(ocr_lines(raw), load_codes(), price)
+
+def add_by_shot(rows, no):
+    st.caption("증권사 앱의 **주식잔고** 화면을 캡처해서 올려요. 수량, 매입가, 평가금액이 같이 보이면 가장 정확해요. 캡처는 저장하지 않아요.")
+    shots = st.file_uploader("잔고 화면 캡처 (여러 장 가능)", type=["png", "jpg", "jpeg", "webp"], accept_multiple_files=True, key=f"shot_{no}")
+    if not shots:
+        return
+    found = {}
+    for shot in shots:
+        try:
+            got = read_shot(shot.getvalue())
+        except Exception as e:
+            missing = isinstance(e, ImportError) or type(e).__name__ in ("TesseractNotFoundError", "TesseractError")
+            st.error("글자 읽는 도구가 아직 설치되지 않았어요. 몇 분 뒤에 다시 해 주세요. 계속되면 앱을 한 번 재부팅해 주세요." if missing
+                     else f"{shot.name}을(를) 읽지 못했어요. 다시 캡처해서 올려 주세요.")
+            continue
+        for x in got:  # 여러 장에 겹친 종목은 확실한 쪽
+            if x["code"] not in found or x["sure"] > found[x["code"]]["sure"]:
+                found[x["code"]] = x
+    if not found:
+        st.warning("종목을 찾지 못했어요. 종목 이름과 수량이 보이는 잔고 화면인지 확인해 주세요.")
+        return
+    unsure = sum(not x["sure"] for x in found.values())
+    st.markdown(f"**{len(found)}종목을 찾았어요.** " + (f"⚠️ 표시 {unsure}종목은 숫자를 꼭 확인해 주세요." if unsure else "숫자가 맞는지 한 번만 봐 주세요."))
+    with st.form(f"shot_form_{no}_{'_'.join(found)}", border=False):
+        broker, account = pick_acc(rows)
+        picked = []
+        for code, x in found.items():
+            use = st.checkbox(f"**{x['name']}**" + ("" if x["sure"] else " ⚠️ 확인해 주세요"), value=True, key=f"use_{no}_{code}")
+            c1, c2 = st.columns(2)
+            qty = c1.number_input("수량 (주)", min_value=0, value=int(x["qty"]) or None, step=1, key=f"sq_{no}_{code}")
+            avg = c2.number_input("평균 매수가 (원)", min_value=0.0, value=float(x["avg"]) or None, step=1.0, format="%.0f", key=f"sa_{no}_{code}")
+            picked.append((use, {"name": x["name"], "code": code, "qty": float(qty or 0), "avg": float(avg or 0)}))
+        clean = st.checkbox("이 계좌에서 캡처에 없는 종목은 지우기 (다 판 종목 정리)", value=False, key=f"clean_{no}")
+        go = st.form_submit_button("한 번에 등록하기", type="primary", use_container_width=True)
+    st.caption("같은 계좌에 이미 있는 종목은 더하지 않고 캡처의 수량과 평균 매수가로 바꿔요.")
+    if go:
+        acc, new = join_acc(broker, account), [x for use, x in picked if use]
+        empty = [x["name"] for x in new if not x["qty"] or not x["avg"]]
+        if not broker:
+            st.error("증권사를 골라 주세요.")
+        elif not new:
+            st.error("등록할 종목을 하나 이상 골라 주세요.")
+        elif empty:
+            st.error("수량과 평균 매수가를 적어 주세요: " + ", ".join(empty))
+        else:
+            fresh, same = {x["code"]: {**x, "acc": acc} for x in new}, lambda r: flat(r["acc"]) == flat(acc)
+            keep = [fresh.pop(r["code"]) if same(r) and r["code"] in fresh else r for r in rows
+                    if not (clean and same(r) and r["code"] not in found)]
+            gone = [r["name"] for r in rows if clean and same(r) and r["code"] not in found]
+            store(keep + list(fresh.values()), f"{acc}에 {len(new)}종목을 등록했어요." + (f" 지운 종목: {', '.join(gone)}" if gone else ""))
+
 @st.fragment
 def edit_stocks():
     said = st.session_state.pop("said", None)
@@ -595,7 +841,7 @@ def edit_stocks():
             st.error(str(e))
             rows, broken = [], True
         no = st.session_state.get("form_no", 0)
-        menu = ["한꺼번에"] if broken else ["추가", "고치기", "투자금액", "한꺼번에"]
+        menu = ["한꺼번에"] if broken else ["추가", "캡처", "고치기", "투자금액", "한꺼번에"]
         what = st.radio("할 일", menu, horizontal=True, label_visibility="collapsed", key="edit_what")
         if what == "추가":
             try:
@@ -632,6 +878,8 @@ def edit_stocks():
                         store(rows, f"{name}을(를) 더했어요. 이제 {total:,.0f}주, 평균 {old['avg']:,.0f}원이에요.")
                     else:
                         store(rows + [{"name": name, "code": code, "qty": float(qty), "avg": float(avg), "acc": acc}], f"{name} {qty:,}주를 추가했어요.")
+        elif what == "캡처":
+            add_by_shot(rows, no)
         elif what == "고치기":
             if not rows:
                 st.info("아직 종목이 없어요.")
