@@ -1396,32 +1396,102 @@ def show_live():
 def fail_box():
     return {"n": 0, "until": 0.0}
 
+def scramble(text, salt):
+    """비밀번호를 원래 글자를 알 수 없게 바꿈"""
+    return hashlib.scrypt(text.encode(), salt=salt, n=2 ** 14, r=8, p=1, dklen=32).hex()
+
+def saved_password():
+    """앱에서 바꾼 비밀번호 {salt, hash, base}. 없으면 None.
+    base는 바꿀 때의 MY_PASSWORD 흔적. Secrets의 MY_PASSWORD를 새로 적으면 그쪽을 따름(잊어버렸을 때)"""
+    if not GIST_TOKEN:
+        return None
+    gid = next((g["id"] for g in _github("GET", "/gists?per_page=100") if g.get("description") == GIST_NAME), None)
+    file = _github("GET", f"/gists/{gid}")["files"].get("pw.txt") if gid else None
+    if not file:
+        return None
+    try:
+        pw = json.loads(_box().decrypt(file["content"].encode()))
+    except StoreError:
+        raise
+    except Exception:  # APP_SECRET을 바꾼 경우. Secrets는 주인만 바꿀 수 있음
+        return None
+    return pw if hmac.compare_digest(pw["base"], scramble(MY_PASSWORD, bytes.fromhex(pw["salt"]))) else None
+
+def check_password(typed):
+    """맞으면 True. 틀리면 이유를 보여 주고 False. 5번 틀릴 때마다 1분 잠금"""
+    fail = fail_box()
+    if time.time() < fail["until"]:
+        st.error("여러 번 틀려서 잠시 잠갔어요. 1분 뒤에 다시 해 주세요.")
+        return False
+    try:
+        pw = saved_password()
+    except StoreError as e:
+        st.error(str(e))
+        return False
+    if hmac.compare_digest(scramble(typed, bytes.fromhex(pw["salt"])), pw["hash"]) if pw else hmac.compare_digest(typed.encode(), MY_PASSWORD.encode()):
+        fail["n"] = 0
+        return True
+    fail["n"] += 1
+    if fail["n"] % 5 == 0:
+        fail["until"] = time.time() + 60
+    st.error("비밀번호가 달라요.")
+    return False
+
+@st.cache_resource
+def login_box():
+    return {"round": 1}  # 비밀번호를 바꾸면 올라가서 다른 기기는 다시 로그인
+
+@st.fragment
+def change_password():
+    if not GIST_TOKEN:
+        return
+    if st.session_state.pop("pw_said", None):
+        st.success("비밀번호를 바꿨어요. 다음부터 새 비밀번호로 들어오세요. 다른 기기는 다시 로그인해야 해요.")
+    with st.expander("🔒 비밀번호 바꾸기"):
+        with st.form(f"pw_{st.session_state.get('pw_no', 0)}", border=False):
+            now = st.text_input("지금 비밀번호", type="password", autocomplete="current-password")
+            new = st.text_input("새 비밀번호 (6자 이상)", type="password", autocomplete="new-password")
+            again = st.text_input("새 비밀번호 한 번 더", type="password", autocomplete="new-password")
+            go = st.form_submit_button("비밀번호 바꾸기", type="primary", use_container_width=True)
+        st.caption("잊어버리면 Streamlit의 Secrets에서 MY_PASSWORD를 지금과 다른 글자로 바꿔 주세요. 그 비밀번호로 들어올 수 있어요.")
+        if not go:
+            return
+        if len(new) < 6:
+            st.error("새 비밀번호는 6자 이상으로 적어 주세요.")
+        elif new != again:
+            st.error("새 비밀번호 두 개가 서로 달라요.")
+        elif new == now:
+            st.error("지금 비밀번호와 다른 것으로 적어 주세요.")
+        elif check_password(now):
+            salt = os.urandom(16)
+            pw = {"salt": salt.hex(), "hash": scramble(new, salt), "base": scramble(MY_PASSWORD, salt)}
+            try:
+                if not store_state()["id"]:
+                    save_rows(load_rows()[0])
+                _github("PATCH", f"/gists/{store_state()['id']}", json={"files": {"pw.txt": {"content": _box().encrypt(json.dumps(pw).encode()).decode()}}})
+            except StoreError as e:
+                st.error(str(e))
+                return
+            login_box()["round"] += 1
+            st.session_state.update(my_ok=login_box()["round"], pw_no=st.session_state.get("pw_no", 0) + 1, pw_said=True)
+            st.rerun(scope="fragment")
+
 def my_stocks_tab():
     if len(MY_PASSWORD) < 6:
         st.warning("먼저 비밀번호를 정해 주세요. 이 주소를 아는 사람이 내 종목을 볼 수 없게 막아 줘요.")
         st.code('MY_PASSWORD = "6자 이상으로 직접 정한 비밀번호"\nMY_STOCKS = """\n종목명, 코드, 수량, 평균매수가, 계좌\n"""', language="toml")
         return
-    if not st.session_state.get("my_ok"):
+    if st.session_state.get("my_ok") != login_box()["round"]:
         with st.form("my_login"):
-            pw = st.text_input("비밀번호", type="password")
+            pw = st.text_input("비밀번호", type="password", autocomplete="current-password")
             go = st.form_submit_button("열기")
-        if not go:
+        if not go or not check_password(pw):
             return
-        fail = fail_box()
-        if time.time() < fail["until"]:
-            st.error("여러 번 틀려서 잠시 잠갔어요. 1분 뒤에 다시 해 주세요.")
-            return
-        if not hmac.compare_digest(pw.encode(), MY_PASSWORD.encode()):
-            fail["n"] += 1
-            if fail["n"] % 5 == 0:
-                fail["until"] = time.time() + 60
-            st.error("비밀번호가 달라요.")
-            return
-        fail["n"] = 0
-        st.session_state["my_ok"] = True
+        st.session_state["my_ok"] = login_box()["round"]
         st.rerun()
     edit_stocks()
     show_live()
+    change_password()
 
 # ═══════════════════════════════════════════════════════════
 #   메인 UI - TAB
