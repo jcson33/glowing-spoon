@@ -1112,10 +1112,14 @@ def show_live():
                      f"<div style='font-size:15px;font-weight:600;color:{color(g)}'>{g:+,.0f}원 ({(p['price'] / r['avg'] - 1) * 100:+.1f}%)</div>")
         else:
             right = "<div style='color:#94a3b8'>" + ("시세를 못 받았어요" if r["code"] else "종목코드를 적어 주세요") + "</div>"
+        # 종목마다 총 매입과 총 평가
+        sums = (f"<div style='flex-basis:100%;display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 10px;font-size:14px'>"
+                f"<span><span style='opacity:.65'>총 매입</span> <b>{r['qty'] * r['avg']:,.0f}원</b></span>"
+                + (f"<span><span style='opacity:.65'>총 평가</span> <b>{r['qty'] * r['p']['price']:,.0f}원</b></span>" if r["p"] else "") + "</div>")
         opened = st.session_state.get("my_chart") == r["i"]
         card = (f"<div style='display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 8px;padding:10px 2px'>"
                   f"<div><div style='font-size:17px;font-weight:700'>{name} <span style='font-size:13px;opacity:.6'>{'▲ 닫기' if opened else '📈 차트'}</span></div><div style='font-size:13px;opacity:.7'>{info}</div></div>"
-                  f"<div style='text-align:right;margin-left:auto'>{right}</div></div>")
+                  f"<div style='text-align:right;margin-left:auto'>{right}</div>{sums}</div>")
         try:
             place = st.container(key=f"card_{r['i']}")
         except TypeError:  # 옛날 Streamlit
