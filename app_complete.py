@@ -706,7 +706,7 @@ def match_name(words, names):
             s = flat("".join(text[i:i + size])).strip(".-+")
             if len(s) < 3 or not re.search(r"[A-Z가-힣]", s):
                 continue
-            part = [n for n in names if n.startswith(s) or n.endswith(s)] if len(s) >= 4 else []
+            part = [n for n in names if n.startswith(s) and len(s) >= len(n) * 0.45 or n.endswith(s) and len(s) >= len(n) * 0.6] if len(s) >= 4 else []
             if part:  # 뒤가 잘렸거나 앞 글자를 못 읽은 이름
                 best = max(best, (0.8 + 0.1 * len(s) / len(min(part, key=len)), names[min(part, key=len)]))
             for n in names:
@@ -812,25 +812,184 @@ def read_holdings(lines, codes, price=lambda codes: {}):
             out[r["code"]] = r
     return list(out.values())
 
+def us_numbers(words):
+    """미국주식 줄의 숫자: [(값, 부호 1/-1/0, 종류, 적힌 글자)]. 종류는 $, q(주), %, n"""
+    out = []
+    for m in re.finditer(r"([+\-−–]?)\s?(\$?)([+\-−–]?)(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s?(%|주(?![가-힣]))?", " ".join(words)):
+        s, dollar, s2, whole, dec, unit = m.groups()
+        sign = s or s2
+        text = whole.replace(",", "") + (dec or "")
+        out.append((float(text), -1 if sign and sign != "+" else 1 if sign else 0, "%" if unit == "%" else "q" if unit else "$" if dollar else "n", text))
+    return out
+
+def solve_us(nums, price, fx):
+    """(수량, 평균가 달러, 확실한지). 평가금 / 지금 시세로 수량을 고르고, 손익이나 수익률로 평균가를 구함"""
+    if not price:
+        q = next((v for v, _, k, _ in nums if k == "q"), 0)
+        return q, 0, False
+    qtys = []
+    for i, (v, sign, kind, text) in enumerate(nums):
+        if sign or kind == "$":
+            continue
+        qtys.append((v, i, kind == "q"))
+        if kind != "q":  # "3주"의 주를 숫자나 %로 잘못 읽은 경우
+            qtys += [(float(text[:-n]), i, False) for n in (1, 2) if len(text) > n and not text[:-n].endswith(".")]
+    pcts = [(v, sign, i) for i, (v, sign, kind, text) in enumerate(nums) if kind == "%"]
+    best = (0, 0, 0, False)
+    for iv, (v, sign, kind, _) in enumerate(nums):
+        if sign or kind in "%q" or not v:
+            continue
+        for rate in ([1] if kind == "$" else [1, fx] if fx else [1]):
+            value = v / rate
+            for q, iq, tagged in qtys:
+                if iq == iv or not q or q > 1e7:
+                    continue
+                off = abs(value / (q * price) - 1)
+                if off > 0.045 + (0.005 / value if rate == 1 else 0.5 / v):
+                    continue
+                score, avg = 2 + tagged - off * 5, 0
+                for ip, (g, gs, gk, _) in enumerate(nums):  # 손익
+                    if not gs or gk == "%" or ip in (iv, iq):
+                        continue
+                    cost = value - gs * g / rate
+                    if cost <= 0:
+                        continue
+                    pct = (value / cost - 1) * 100
+                    if any(abs(abs(p) - abs(pct)) <= 0.15 + (100 * 0.01 / cost if rate == 1 else 100 / (cost * rate)) for p, _, _ in pcts):
+                        # 금액이 아주 작으면 반올림 때문에 수익률로 구하는 편이 정확
+                        p = min((p for p, _, _ in pcts), key=lambda p: abs(abs(p) - abs(pct)))
+                        a = cost / q if value > 5 else price / (1 + gs * p / 100)
+                        if score + 3 > best[0]:
+                            best = (score + 3, q, a, True)
+                for ia, (a, sa, ka, _) in enumerate(nums):  # 평균가가 그대로 적힌 화면
+                    if sa or ka in "%q" or ia in (iv, iq) or not a:
+                        continue
+                    a = a / rate
+                    pct = (price / a - 1) * 100
+                    near = any(abs(abs(p) - abs(pct)) <= 1.5 and (not s or (s > 0) == (pct > 0)) for p, s, _ in pcts) and 0.02 < a / price < 50
+                    total = any(im not in (iv, iq, ia) and not sm and abs(m / rate / (a * q) - 1) < 0.002 for im, (m, sm, _, _) in enumerate(nums))
+                    if (near or total) and score + 2 + near + total > best[0]:
+                        best = (score + 2 + near + total, q, a, True)
+                if score > best[0]:
+                    best = (score, q, 0, False)
+    return best[1], best[2], best[3]
+
+def us_part(lines, force):
+    """줄을 (국내, 미국)으로 나눔. '해외주식' 제목이 있으면 그 아래가 미국, 달러 금액이 많으면 모두 미국"""
+    kr, us, now = [], [], None
+    for line in lines:
+        head = flat("".join(line[2]))
+        now = "us" if "해외주식" in head else "kr" if "국내주식" in head else now
+        (us if now == "us" else kr).append(line)
+    if us:
+        return kr, us
+    return ([], lines) if force or sum("$" in w for *_, ws in lines for w in ws) >= 2 else (lines, [])
+
+def read_us(lines, codes, price):
+    """미국주식 캡처 줄들에서 [{sym, exch, name, qty, avg, sure}]"""
+    names = {}
+    for sym, (_, name) in codes.items():
+        names.setdefault(flat(name), sym)
+    for name, sym in US_FAMOUS.items():
+        if sym in codes:
+            names[flat(re.sub(r"\s*\([A-Z]+\)$", "", name))] = sym
+    nice = {v: re.sub(r"\s*\([A-Z]+\)$", "", k) for k, v in US_FAMOUS.items()}
+    marks = []
+    for i, (y, h, words) in enumerate(lines):
+        if not any(k != "%" and v for v, _, k, _ in us_numbers(words)) and not any(re.fullmatch(r"[A-Z]{2,5}", w) for w in words):
+            continue
+        # 티커의 O를 숫자 0으로 읽은 경우 (V00 -> VOO)
+        words = [w.replace("0", "O") if re.fullmatch(r"[A-Z][A-Z0]{1,4}", w) and w not in codes and w.replace("0", "O") in codes else w for w in words]
+        text = [w for w in words if not re.match(r"[$+\-−–(]?[$+\-−–]?\d", w)]
+        sym = next((s for s in (re.sub(r"[^A-Z./]", "", w).strip(".").replace(".", "/") for w in text if re.fullmatch(r"\W*[A-Z./]{2,6}\W*", w)) if len(s) > 1 and s in codes), None)
+        got = (sym, True) if sym else match_name([w for w in text if re.search(r"[A-Za-z가-힣]{2,}|[가-힣]", w)], names)
+        if got:
+            marks.append((i, y, h, *got))
+    live = price(sorted({f"US:{codes[m[3]][0]}:{m[3]}" for m in marks}))
+    fx = next((p["fx"] for p in live.values() if p.get("fx")), 0)
+    gaps = sorted(b[1] - a[1] for a, b in zip(marks, marks[1:]))
+    pitch = gaps[len(gaps) // 2] if gaps else 0
+    out = {}
+    for k, (i, y, h, sym, exact) in enumerate(marks):
+        end = min(marks[k + 1][1] if k + 1 < len(marks) else 1e9, y + max(pitch * 1.3, h * 7))
+        nums = [n for yy, _, words in lines if y - h * 0.6 <= yy < end - h * 0.6 for n in us_numbers(words)]
+        p = live.get(f"US:{codes[sym][0]}:{sym}") or {}
+        qty, avg, sure = solve_us(nums, p.get("price"), fx)
+        if not qty and not (exact and any(k == "$" for _, _, k, _ in nums)):
+            continue
+        row = {"sym": sym, "exch": codes[sym][0], "name": nice.get(sym) or codes[sym][1], "qty": qty, "avg": round(avg, 4), "sure": sure and exact}
+        if sym not in out or (sure and not out[sym]["sure"]):
+            out[sym] = row
+    return list(out.values())
+
 @st.cache_data(ttl=600, max_entries=10, show_spinner="캡처를 읽는 중이에요. 몇 초 걸려요...")
-def read_shot(raw):
-    """캡처 한 장 읽기. 캡처는 저장하지 않고 읽은 결과만 잠깐 기억"""
+def read_any(raw, force_us):
+    """캡처 한 장 읽기: (국내 종목들, 미국 종목들). 캡처는 저장하지 않고 읽은 결과만 잠깐 기억"""
+    kr, us = us_part(ocr_lines(raw), force_us)
     def price(codes):
         client, box = get_kis_client(), {"data": {}}
         if codes and client.authenticate():
             fetch_prices(client, codes, box)
-        return {c: v[0]["price"] for c, v in box["data"].items()}
-    return read_holdings(ocr_lines(raw), load_codes(), price)
+        return {c: v[0] for c, v in box["data"].items()}
+    return (read_holdings(kr, load_codes(), lambda codes: {c: v["price"] for c, v in price(codes).items()}) if kr else [],
+            read_us(us, load_us_codes(), price) if us else [])
 
-def add_by_shot(rows, no):
-    st.caption("증권사 앱의 **주식잔고** 화면을 캡처해서 올려요. 수량, 매입가, 평가금액이 같이 보이면 가장 정확해요. 캡처는 저장하지 않아요.")
-    shots = st.file_uploader("잔고 화면 캡처 (여러 장 가능)", type=["png", "jpg", "jpeg", "webp"], accept_multiple_files=True, key=f"shot_{no}")
+def us_shot_form(found, no, rows):
+    """캡처에서 찾은 미국주식을 확인하고 등록"""
+    unsure = sum(not x["sure"] for x in found.values())
+    st.markdown(f"**🌎 미국주식 {len(found)}종목을 찾았어요.** " + (f"⚠️ 표시 {unsure}종목은 숫자를 꼭 확인해 주세요." if unsure else "숫자가 맞는지 한 번만 봐 주세요."))
+    try:
+        items = load_us()
+    except StoreError as e:
+        st.error(str(e))
+        return
+    with st.form(f"us_shot_{no}_{'_'.join(found)}", border=False):
+        broker, account = pick_acc(items + rows, st.session_state.get("us_acc", ""))
+        unit = st.selectbox("매일 모으기 단위", list(US_UNITS), key=f"uu_{no}")
+        picked = []
+        for sym, x in found.items():
+            use = st.checkbox(f"**{x['name']}** {sym}" + ("" if x["sure"] else " ⚠️ 확인해 주세요"), value=True, key=f"uuse_{no}_{sym}")
+            c1, c2, c3 = st.columns(3)
+            qty = c1.number_input("수량 (주)", min_value=0.0, value=float(x["qty"]) or None, step=0.000001, format="%.6f", key=f"uq_{no}_{sym}")
+            avg = c2.number_input("평균 매수가 (달러)", min_value=0.0, value=float(x["avg"]) or None, step=0.01, format="%.4f", key=f"ua_{no}_{sym}")
+            amount = c3.number_input("매일 모으는 금액 (안 모으면 비우기)", min_value=0.0, value=None, step=1.0, format="%g", key=f"um_{no}_{sym}")
+            picked.append((use, x, qty or 0, avg or 0, amount))
+        go = st.form_submit_button("미국주식에 한 번에 등록하기", type="primary", use_container_width=True)
+    st.caption("같은 계좌에 이미 있는 종목은 캡처의 수량과 평균 매수가로 바꿔요. 모으는 금액을 비워 두면 전에 적은 모으기는 그대로 둬요.")
+    if not go:
+        return
+    acc, picked = join_acc(broker, account), [p for p in picked if p[0]]
+    empty = [x["name"] for _, x, qty, avg, _ in picked if not qty or not avg]
+    if not broker:
+        st.error("증권사를 골라 주세요.")
+    elif not picked:
+        st.error("등록할 종목을 하나 이상 골라 주세요.")
+    elif empty:
+        st.error("수량과 평균 매수가를 적어 주세요: " + ", ".join(empty))
+    else:
+        items = [dict(x) for x in items]
+        for _, x, qty, avg, amount in picked:
+            old = next((y for y in items if y["sym"] == x["sym"] and flat(y["acc"]) == flat(acc)), None)
+            if not old:
+                old = {"sym": x["sym"], "exch": x["exch"], "name": x["name"], "acc": acc, "amount": 0.0, "kind": US_UNITS[unit], "on": False}
+                items.append(old)
+            old.update(qty=float(qty), cost=float(qty) * float(avg), since=us_day(True))
+            if amount:
+                old.update(amount=float(amount), kind=US_UNITS[unit], on=True)
+        st.session_state.update(us_acc=acc, form_no=st.session_state.get("form_no", 0) + 1)
+        message = f"미국주식 {len(picked)}종목을 {acc}에 등록했어요. 위의 🌎 미국 메뉴에서 볼 수 있어요."
+        if not store_us(items, message, True):
+            st.session_state["form_no"] -= 1
+
+def add_by_shot(rows, no, only_us=False):
+    st.caption("증권사 앱의 **잔고** 화면을 캡처해서 올려요. 국내와 미국 주식을 저절로 나눠요. 수량, 평가금액, 손익이 같이 보이면 가장 정확해요. 캡처는 저장하지 않아요.")
+    shots = st.file_uploader("잔고 화면 캡처 (여러 장 가능)", type=["png", "jpg", "jpeg", "webp"], accept_multiple_files=True, key=f"shot_{only_us}_{no}")
     if not shots:
         return
-    found = {}
+    found, usa = {}, {}
     for shot in shots:
         try:
-            got = read_shot(shot.getvalue())
+            got, abroad = read_any(shot.getvalue(), only_us)
         except Exception as e:
             missing = isinstance(e, ImportError) or type(e).__name__ in ("TesseractNotFoundError", "TesseractError")
             st.error("글자 읽는 도구가 아직 설치되지 않았어요. 몇 분 뒤에 다시 해 주세요. 계속되면 앱을 한 번 재부팅해 주세요." if missing
@@ -839,6 +998,15 @@ def add_by_shot(rows, no):
         for x in got:  # 여러 장에 겹친 종목은 확실한 쪽
             if x["code"] not in found or x["sure"] > found[x["code"]]["sure"]:
                 found[x["code"]] = x
+        for x in abroad:
+            if x["sym"] not in usa or (x["sure"] and not usa[x["sym"]]["sure"]):
+                usa[x["sym"]] = x
+    if usa:
+        us_shot_form(usa, f"{only_us}_{no}", rows)
+        if not found:
+            return
+        st.divider()
+        st.markdown("**🇰🇷 국내주식**")
     if not found:
         st.warning("종목을 찾지 못했어요. 종목 이름과 수량이 보이는 잔고 화면인지 확인해 주세요.")
         return
@@ -1299,8 +1467,10 @@ def pick_acc(rows, acc=""):
     mine = list(dict.fromkeys(b for b, _ in used if b))  # 쓰고 있는 증권사를 맨 위에
     names = ACCOUNTS + sorted({acc_label(n) for _, n in used if n} - set(ACCOUNTS))
     c1, c2 = st.columns(2)
-    return (choose(c1, "증권사", mine + [b for b in BROKERS if b not in mine], broker, "증권사를 골라요"),
-            choose(c2, "계좌", names, acc_label(name) if name else "" if acc else "일반", "계좌를 골라요"))
+    broker = choose(c1, "증권사", mine + [b for b in BROKERS if b not in mine], broker, "증권사를 골라요")
+    name = choose(c2, "계좌", names, acc_label(name) if name else "" if acc else "일반", "계좌를 골라요")
+    own = st.text_input("계좌 이름 새로 만들기 (안 적어도 돼요)", placeholder="예: 미국 주배당 커버드콜", max_chars=30)
+    return broker, own.strip() or name
 
 def totals(rows):
     ok = [r for r in rows if r["p"]]
@@ -1600,13 +1770,15 @@ def save_us(items):
         _github("PATCH", f"/gists/{state['id']}", json={"files": {"usa.txt": {"content": text}}})
         state["usa"] = items
 
-def store_us(items, message):
+def store_us(items, message, both=False):
     try:
         before = load_us()
         save_us(items)
     except StoreError as e:
         st.error(str(e))
         return
+    if both:
+        st.session_state["said"] = message  # 내 종목 화면에서 등록했을 때도 보이게
     st.session_state.update(us_undo=before, us_said=message, us_no=st.session_state.get("us_no", 0) + 1)
     st.rerun()
 
@@ -1700,6 +1872,11 @@ def edit_us():
     slot = st.container()  # 알림이 생겨도 펼친 칸이 닫히지 않게
     if said:
         slot.success(said)
+    with st.expander("📷 캡처로 한 번에 등록"):
+        try:
+            add_by_shot(load_rows()[0], st.session_state.get("form_no", 0), only_us=True)
+        except StoreError as e:
+            st.error(str(e))
     with st.expander("➕ 모으기 추가 · 고치기"):
         try:
             items, kr = load_us(), load_rows()[0]
