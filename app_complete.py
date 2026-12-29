@@ -1502,7 +1502,7 @@ if not APP_KEY or not APP_SECRET:
 else:
     with keyed("home_link"):
         st.link_button("← 자산노트로 돌아가기", HOME_URL)
-    tab2, tab1, tab0, tab3 = st.tabs(["📈 BB3+MACD", "🚀 급등", "💼 내 종목", "💰 거래대금"])
+    tab0, tab2, tab1, tab3 = st.tabs(["💼 내 종목", "📈 BB3+MACD", "🚀 급등", "💰 거래대금"])
     with tab0:
         my_stocks_tab()
     with tab1:
