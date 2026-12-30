@@ -1,6 +1,4 @@
-import altair as alt
 import streamlit as st
-import streamlit.components.v1 as components
 import requests
 import pandas as pd
 import numpy as np
@@ -282,11 +280,14 @@ class KISClient:
                 out[x["xymd"]] = (close + start) / 2 if start > 0 else close
         return [{"date": d, "price": out[d]} for d in sorted(out)]
 
-    def get_us_chart(self, code):
+    def get_us_chart(self, code, until=None):
         """미국 종목 일봉 최근 100일 (주식 병합·분할 반영). 오래된 날부터"""
         _, exch, sym = code.split(":", 2)
         rows = self._overseas("/uapi/overseas-price/v1/quotations/dailyprice", "HHDFS76240000",
-                              {"AUTH": "", "EXCD": exch, "SYMB": sym, "GUBN": "0", "BYMD": "", "MODP": "1"}).get("output2") or []
+                              {"AUTH": "", "EXCD": exch, "SYMB": sym, "GUBN": "0", "BYMD": until.strftime("%Y%m%d") if until else "", "MODP": "1"})
+        if not rows:
+            return None  # 받지 못함 (빈 목록은 그때 상장 전)
+        rows = rows.get("output2") or []
         out = {}
         for x in rows:
             o, h, l, c = (num(x.get(k)) for k in ("open", "high", "low", "clos"))
@@ -348,7 +349,7 @@ class KISClient:
             time.sleep(0.06)
         return None
 
-    def get_daily_chart(self, ticker, days=95):
+    def get_daily_chart(self, ticker, days=95, until=None):
         try:
             url = f"{self.cfg['BASE_URL']}/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice"
             headers = {
@@ -359,8 +360,9 @@ class KISClient:
                 "tr_id": "FHKST03010100",
                 "custtype": "P",
             }
-            end = datetime.datetime.now().strftime("%Y%m%d")
-            start = (datetime.datetime.now() - datetime.timedelta(days=140)).strftime("%Y%m%d")
+            last = until or datetime.datetime.now()
+            end = last.strftime("%Y%m%d")
+            start = (last - datetime.timedelta(days=140)).strftime("%Y%m%d")
             params = {
                 "FID_COND_MRKT_DIV_CODE": "J",
                 "FID_INPUT_ISCD": ticker,
@@ -1288,60 +1290,139 @@ def chart_data(code):
     df["macd"], df["signal"], df["hist"] = calc_macd(close)
     df["day"] = df["date"].str[4:6] + "/" + df["date"].str[6:8]
     df["up"] = df["close"] >= df["open"]
-    return df.tail(60).reset_index(drop=True), check_bb3_macd(rows)
+    return df.reset_index(drop=True), check_bb3_macd(rows)
+
+def frame(page, height):
+    try:
+        st.iframe(page, height=height)
+    except AttributeError:  # 옛날 Streamlit
+        import streamlit.components.v1 as components
+        components.html(page, height=height)
+
+@st.cache_resource
+def past_box():
+    return {"data": {}, "tried": {}, "busy": set(), "lock": threading.Lock()}
+
+def past_days(code):
+    """약 5년 치 옛날 일봉을 뒤에서 받아 둠. 아직이면 빈 글. 하루에 한 번만 다시 받음"""
+    box, now, client = past_box(), time.time(), get_kis_client()
+    text, when = box["data"].get(code, ("", 0))
+    with box["lock"]:
+        go = now - when > 43200 and code not in box["busy"] and now - box["tried"].get(code, 0) > 60
+        if go:
+            box["busy"].add(code)
+            box["tried"][code] = now
+    if go:
+        def one(k):
+            until = datetime.datetime.now() - datetime.timedelta(days=100 + 135 * k)
+            for _ in range(3):
+                rows = (client.get_us_chart if ":" in code else client.get_daily_chart)(code, until=until)
+                time.sleep(0.1)
+                if rows is not None:
+                    return rows
+                time.sleep(0.4)
+            return None
+        def work():
+            try:
+                if client.authenticate():
+                    out = {}
+                    with ThreadPoolExecutor(3) as pool:
+                        for part in pool.map(one, range(13)):
+                            if part is None:
+                                break  # 빈 구간이 생기지 않게 여기까지만
+                            out.update({x["date"]: x for x in part})
+                    if out:
+                        box["data"][code] = (day_text(out[d] for d in sorted(out)), time.time())
+                        for old in list(box["data"])[:-40]:
+                            box["data"].pop(old, None)
+            finally:
+                box["busy"].discard(code)
+        threading.Thread(target=work, daemon=True).start()
+    return text
+
+def day_text(rows):
+    n = lambda v: f"{v:.4f}".rstrip("0").rstrip(".")
+    return ";".join(",".join([x["date"][2:]] + [n(x[k] or x["close"]) for k in ("open", "high", "low", "close")] + [f"{x['vol']:.0f}"]) for x in rows)
+
+@st.fragment(run_every=5)
+def chart_feed(code, key):
+    """차트가 읽어 갈 숫자를 화면에 숨겨 둠. 차트 창은 그대로라 늘려 본 상태가 유지됨"""
+    df, _ = chart_data(code)
+    if df is not None:
+        st.markdown(f"<span class='ch{key}' style='display:none'>{past_days(code)}</span><span class='cn{key}' style='display:none'>{day_text(df.to_dict('records'))}</span>", unsafe_allow_html=True)
 
 def draw_chart(row, where="my"):
     df, sig = chart_data(row["code"])
     if df is None:
         st.info("차트를 불러오지 못했어요. 잠시 뒤 종목을 다시 눌러 주세요.")
         return
-    red, blue = "#e5383b", "#2f7bf6"
     usd = ":" in row["code"]  # 미국 종목은 달러로
-    num_fmt = ",.2f" if usd else ",.0f"
     money = lambda v: f"${v:,.2f}" if usd else f"{v:,.0f}원"
-    n = len(df)
-    ticks = [d for i, d in enumerate(df["date"]) if (n - 1 - i) % 12 == 0]
-    def x(labels):
-        return alt.X("date:O", axis=alt.Axis(values=ticks, labels=labels, ticks=labels, title=None, labelAngle=0,
-                     labelExpr="slice(datum.value,4,6)+'/'+slice(datum.value,6,8)", grid=False))
-    def y(field, fmt=num_fmt, zero=False, count=5):
-        return alt.Y(field, title=None, scale=alt.Scale(zero=zero),
-                     axis=alt.Axis(format=fmt, tickCount=count, minExtent=54, maxExtent=54, gridOpacity=.25))
-    candle = alt.condition("datum.up", alt.value(red), alt.value(blue))
-    tip = [alt.Tooltip("day:N", title="날짜")] + [alt.Tooltip(f"{k}:Q", title=t, format=num_fmt) for k, t in
-           (("open", "시가"), ("high", "고가"), ("low", "저가"), ("close", "종가"), ("lower", "BB3 하단"))]
-    base = alt.Chart(df)
-    def line(field, c, w=1.4, dash=None):
-        return base.mark_line(color=c, strokeWidth=w, strokeDash=dash or [1, 0]).encode(x=x(True), y=y(f"{field}:Q"))
-    layers = [line("upper", "#94a3b8", 1.2, [4, 3]), line("mid", "#94a3b8", 1), line("lower", "#1fa971", 2),
-              line("ma5", "#f59e0b", 1.6),
-              base.mark_rule(strokeWidth=1.2).encode(x=x(True), y=y("low:Q"), y2="high:Q", color=candle, tooltip=tip),
-              base.mark_bar(size=4).encode(x=x(True), y=y("open:Q"), y2="close:Q", color=candle, tooltip=tip)]
-    low, high = np.nanmin(df[["low", "lower"]].to_numpy()), np.nanmax(df[["high", "upper"]].to_numpy())
-    near = bool(row.get("avg")) and low <= row["avg"] <= high
-    if near:  # 내 평균 매수가가 화면 안에 있을 때만 표시
-        layers.append(alt.Chart(pd.DataFrame({"v": [row["avg"]]})).mark_rule(color="#a855f7", strokeDash=[6, 4], strokeWidth=1.8).encode(y="v:Q"))
-    name = html.escape(row["name"])
-    st.markdown(f"<div style='font-size:14px;margin-top:4px;padding-bottom:18px'><b>{name}</b> 일봉 {n}일"
-                f" <span style='color:#1fa971'>━ BB3 하단</span> <span style='color:#f59e0b'>━ 5일선</span>"
-                f" <span style='color:#94a3b8'>━ 20일선</span>" + (" <span style='color:#a855f7'>┅ 내 평균</span>" if near else "") + "</div>",
-                unsafe_allow_html=True)
-    k = f"{where}_{row['code']}"
-    st.altair_chart(alt.layer(*layers).properties(height=270, width="container"), key=f"p_{k}")
-    st.altair_chart(base.mark_bar(size=4).encode(x=x(False), y=alt.Y("vol:Q", title=None, axis=alt.Axis(tickCount=2, minExtent=54, maxExtent=54, gridOpacity=.25, labelExpr="datum.value ? format(datum.value/10000, ',.0f')+'만' : '0'")), color=candle,
-                    tooltip=[alt.Tooltip("day:N", title="날짜"), alt.Tooltip("vol:Q", title="거래량", format=",.0f")]).properties(height=70, width="container"), key=f"v_{k}")
+    key = hashlib.md5(f"{where}_{row['code']}".encode()).hexdigest()[:10]
+    avg = round(float(row.get("avg") or 0), 4 if usd else 0)
+    st.markdown("<div style='font-size:13px;padding:4px 0 8px'><span style='color:#1fa971'>━ BB3 하단</span> <span style='color:#f59e0b'>━ 5일선</span>"
+                " <span style='color:#94a3b8'>━ 20일선</span>" + (" <span style='color:#a855f7'>┅ 내 평균</span>" if avg else "") + "</div>", unsafe_allow_html=True)
+    frame(CHART_PAGE.replace("__KEY__", key).replace("__AVG__", f"{avg:.4f}").replace("__DEC__", "2" if usd else "0"), 535)
+    chart_feed(row["code"], key)
+    tip = "두 손가락으로 벌리면 커지고, 옆으로 밀면 예전 차트가 나와요. PC는 마우스 휠과 끌기로 돼요."
     if sig is None or df["signal"].isna().all():
-        st.caption(f"상장한 지 얼마 안 돼 가격이 {n}일 치뿐이에요. BB3와 MACD는 30일이 넘어야 계산돼서 캔들과 거래량만 보여요.")
+        st.caption(f"상장한 지 얼마 안 돼 가격이 {len(df)}일 치뿐이라 BB3와 MACD는 아직 다 나오지 않아요. {tip}")
         return
-    macd_y = lambda f: y(f, num_fmt, True, 3)
-    st.altair_chart(alt.layer(
-        base.mark_bar(size=4, opacity=.5).encode(x=x(True), y=macd_y("hist:Q"), color=alt.condition("datum.hist >= 0", alt.value(red), alt.value(blue))),
-        base.mark_line(color="#f59e0b", strokeWidth=1.6).encode(x=x(True), y=macd_y("macd:Q")),
-        base.mark_line(color="#94a3b8", strokeWidth=1.4).encode(x=x(True), y=macd_y("signal:Q"))).properties(height=110, width="container"), key=f"m_{k}")
     last = df.iloc[-1]
     st.caption(f"BB3 하단 {money(last['lower'])} ({'최근 5일 안에 닿음' if sig['bb3_touch'] else '닿지 않음'}), "
-               f"5일선 {money(last['ma5'])} ({'위' if last['close'] >= last['ma5'] else '아래'}), MACD {sig['macd_state']}. "
-               "위부터 가격, 거래량, MACD(주황)와 시그널(회색)이에요. 1분마다 바뀌어요.")
+               f"5일선 {money(last['ma5'])} ({'위' if last['close'] >= last['ma5'] else '아래'}), MACD {sig['macd_state']}. " + tip)
+
+CHART_PAGE = r"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<style>body{margin:0;font:13px "Source Sans","Noto Sans KR",sans-serif;-webkit-user-select:none;user-select:none}
+.b{display:flex;justify-content:space-between;gap:6px;height:34px}.b div{display:flex;gap:4px}
+button{min-width:38px;height:32px;padding:0 9px;border-radius:9px;border:1px solid var(--l);background:none;color:var(--s);font:600 13px inherit;font-family:inherit;cursor:pointer}
+button.on{color:var(--g);border-color:var(--g)}#t{height:36px;line-height:18px;color:var(--s);font-size:12px;overflow:hidden}#t b{color:var(--i);font-weight:600}
+#c{height:460px;touch-action:pan-y}#m{color:var(--s);padding:20px 4px}</style>
+<div class="b"><div id="u"><button data-u="d">일</button><button data-u="w">주</button><button data-u="m">월</button></div><div id="r"><button data-r="60">3달</button><button data-r="250">1년</button><button data-r="750">3년</button><button data-r="0">전체</button></div></div>
+<div id="t"></div><div id="c"></div>
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.0.8/dist/lightweight-charts.standalone.production.js" integrity="sha384-8J8e9bGIwf7e9BLO5rwf4zJwNRKcypGnvuGzORD/t4TrFA1gWbl3Hsi/RvyWwBKl" crossorigin="anonymous"></script>
+<script>
+const KEY='__KEY__',AVG=__AVG__,DEC=__DEC__,L=window.LightweightCharts,$=i=>document.getElementById(i),P=parent.document,RED='#e5383b',BLUE='#2f7bf6';
+const fmt=v=>v.toLocaleString('ko-KR',{minimumFractionDigits:DEC,maximumFractionDigits:DEC}),iso=d=>`20${d.slice(0,2)}-${d.slice(2,4)}-${d.slice(4,6)}`;
+let unit='d',raw=[],bars=[],by={},seen='',chart,S={},range=60,dark=null,old=0;
+const read=c=>{const e=[...P.querySelectorAll('.'+c+KEY)].pop();return e?e.textContent.trim():''};
+const parse=t=>t.split(';').filter(Boolean).map(x=>{const [d,o,h,l,c,v]=x.split(',');return {time:iso(d),open:+o,high:+h,low:+l,close:+c,v:+v}});
+const group=()=>{if(unit==='d')return raw;const out=[];let k='';for(const b of raw){const d=new Date(b.time+'T00:00:00Z'),q=unit==='m'?b.time.slice(0,7):Math.floor((d/864e5+3)/7)+'';
+  if(q!==k){k=q;out.push({...b})}else{const a=out[out.length-1];a.high=Math.max(a.high,b.high);a.low=Math.min(a.low,b.low);a.close=b.close;a.v+=b.v}}return out};
+const ema=(a,n)=>{const k=2/(n+1);let p=a[0];return a.map((x,i)=>p=i?x*k+p*(1-k):x)};
+function calc(){bars=group();by={};const c=bars.map(b=>b.close),e1=ema(c,12),e2=ema(c,26),m=c.map((_,i)=>e1[i]-e2[i]),g=ema(m,9);
+  bars.forEach((b,i)=>{const w=c.slice(Math.max(0,i-19),i+1);if(i>=19){const a=w.reduce((x,y)=>x+y)/20,s=Math.sqrt(w.reduce((x,y)=>x+(y-a)**2,0)/20);b.mid=a;b.up=a+3*s;b.lo=a-3*s}if(i>=4)b.m5=w.slice(-5).reduce((x,y)=>x+y)/5;if(i>=33){b.macd=m[i];b.sig=g[i]}by[b.time]=b})}
+const pts=k=>bars.map(b=>b[k]==null?{time:b.time}:{time:b.time,value:b[k]});
+function legend(b){b=b||bars[bars.length-1];if(!b)return;const i=bars.indexOf(b),p=i>0?bars[i-1].close:b.open,r=(b.close/p-1)*100;
+  $('t').innerHTML=`${b.time.replaceAll('-','.')} 시 ${fmt(b.open)} 고 ${fmt(b.high)} 저 ${fmt(b.low)}<br><b>종 ${fmt(b.close)}</b> <span style="color:${r>0?RED:r<0?BLUE:'inherit'}">${r>0?'+':''}${r.toFixed(2)}%</span>${b.lo?` <span style="color:#1fa971">BB3 하단 ${fmt(b.lo)}</span>`:''}`}
+function theme(){let e=P.querySelector('.stApp')||P.body,m=getComputedStyle(e).backgroundColor.match(/[\d.]+/g)||[12,14,17],d=(+m[0]+ +m[1]+ +m[2])/3<128;if(d===dark)return;dark=d;
+  const z=document.documentElement.style,c=d?['#282d35','#9ba0a9','#c9a866','#f3f1ec']:['#dcdcd7','#62676f','#8a6a2c','#15171a'];['--l','--s','--g','--i'].forEach((k,i)=>z.setProperty(k,c[i]));
+  document.documentElement.style.colorScheme=d?'dark':'light';document.body.style.background=`rgb(${m.slice(0,3)})`;
+  chart&&chart.applyOptions({layout:{background:{color:`rgb(${m.slice(0,3)})`},textColor:c[1],panes:{separatorColor:c[0]}},grid:{vertLines:{visible:false},horzLines:{color:d?'#1b2027':'#e6e6e2'}},rightPriceScale:{borderColor:c[0]},timeScale:{borderColor:c[0]}})}
+function draw(){S.k.setData(bars.map(b=>({time:b.time,open:b.open,high:b.high,low:b.low,close:b.close})));for(const k of ['up','mid','lo','m5','macd','sig'])S[k].setData(pts(k));
+  S.v.setData(bars.map(b=>({time:b.time,value:b.v,color:(b.close>=b.open?RED:BLUE)+'99'})));S.h.setData(bars.map(b=>b.macd==null?{time:b.time}:{time:b.time,value:b.macd-b.sig,color:(b.macd>=b.sig?RED:BLUE)+'88'}));legend()}
+function show(){const n=bars.length,w=unit==='w'?5:unit==='m'?21:1,k=range?Math.max(12,Math.round(range/w)):n;chart.timeScale().setVisibleLogicalRange({from:n-Math.min(k,n)-.5,to:n+1})}
+function mark(){for(const b of $('u').children)b.classList.toggle('on',b.dataset.u===unit);for(const b of $('r').children)b.classList.toggle('on',+b.dataset.r===range)}
+function pull(){theme();const h=read('ch'),n=read('cn'),s=h.length+'|'+n;if(!n||s===seen)return;const first=!seen;seen=s;const m=new Map();for(const b of parse(h))m.set(b.time,b);for(const b of parse(n))m.set(b.time,b);
+  const v=first?null:chart.timeScale().getVisibleLogicalRange(),before=bars.length;raw=[...m.values()].sort((a,b)=>a.time<b.time?-1:1);calc();draw();
+  if(first||range===0)show();else if(v){const d=bars.length-before;chart.timeScale().setVisibleLogicalRange({from:v.from+d,to:v.to+d})}}
+if(!L)$('c').innerHTML='<p id="m">차트를 불러오지 못했어요. 인터넷을 확인하고 종목을 다시 눌러 주세요.</p>';
+else{chart=L.createChart($('c'),{autoSize:true,layout:{fontSize:11,attributionLogo:true},handleScroll:{horzTouchDrag:true,vertTouchDrag:false,mouseWheel:true,pressedMouseMove:true},handleScale:{pinch:true,mouseWheel:true,axisPressedMouseMove:true},
+  timeScale:{rightOffset:1,minBarSpacing:.3,fixLeftEdge:true,tickMarkFormatter:(t,k)=>{const [y,m,d]=(typeof t==='string'?t:`${t.year}-${t.month}-${t.day}`).split('-');return k===0?y+'':k===1?`${+m}월`:`${+m}/${+d}`}},localization:{locale:'ko-KR',dateFormat:'yyyy.MM.dd'},crosshair:{mode:0}});
+  const pf={type:'custom',minMove:DEC?.01:1,formatter:fmt},q={priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false,priceFormat:pf},ln=(c,w,p=0,o={})=>chart.addSeries(L.LineSeries,{...q,color:c,lineWidth:w,...o},p);
+  S.up=ln('#94a3b8',1,0,{lineStyle:2});S.mid=ln('#94a3b8',1);S.lo=ln('#1fa971',2);S.m5=ln('#f59e0b',2);
+  S.k=chart.addSeries(L.CandlestickSeries,{upColor:RED,borderUpColor:RED,wickUpColor:RED,downColor:BLUE,borderDownColor:BLUE,wickDownColor:BLUE,priceFormat:pf},0);
+  if(AVG)S.k.createPriceLine({price:AVG,color:'#a855f7',lineWidth:2,lineStyle:2,axisLabelVisible:true,title:'내 평균'});
+  S.v=chart.addSeries(L.HistogramSeries,{...q,priceFormat:{type:'custom',minMove:1,formatter:v=>v>=1e8?(v/1e8).toFixed(1)+'억':v>=1e4?Math.round(v/1e4).toLocaleString()+'만':Math.round(v)+''}},1);
+  S.h=chart.addSeries(L.HistogramSeries,q,2);S.macd=ln('#f59e0b',2,2);S.sig=ln('#94a3b8',1,2);
+  chart.panes().forEach((p,i)=>p.setStretchFactor([5,1.2,1.8][i]));
+  chart.subscribeCrosshairMove(e=>legend(e.time&&by[typeof e.time==='string'?e.time:'']));
+  $('u').onclick=e=>{const b=e.target.dataset.u;if(b){unit=b;if(b!=='d'&&range===60)range=750;calc();draw();show();mark()}};
+  $('r').onclick=e=>{if(e.target.dataset.r){range=+e.target.dataset.r;show();mark()}};
+  $('c').addEventListener('pointerdown',()=>{if(range!==-1){range=-1;mark()}});$('c').addEventListener('wheel',()=>{if(range!==-1){range=-1;mark()}},{passive:true});
+  mark();pull();setInterval(pull,700)}
+</script>
+"""
 
 def pick_result(where, code):
     key = f"open_{where}"
@@ -2205,11 +2286,15 @@ def show_us():
     for x in items:
         x["p"] = prices.get(us_code(x), (None, 0))[0]
         x["broker"], x["account"] = split_acc(x["acc"])
-    brokers = sorted({x["broker"] for x in items})
-    if len(brokers) > 1:
-        pick = st.pills("증권사", ["전체"] + brokers, default="전체", key="us_broker", label_visibility="collapsed")
-        if pick in brokers:
-            items = [x for x in items if x["broker"] == pick]
+    brokers = sorted({x["broker"] or "증권사 미기재" for x in items})  # 한국 화면과 같게 증권사, 계좌 순서로 고름
+    pick = st.pills("증권사", ["전체"] + brokers, default="전체", key="us_broker", label_visibility="collapsed")
+    if pick in brokers:
+        items = [x for x in items if (x["broker"] or "증권사 미기재") == pick]
+    names = sorted({x["account"] for x in items})
+    if len({x["broker"] for x in items}) == 1 and len(names) > 1:
+        pick = st.pills("계좌", [""] + names, default="", key="us_account", label_visibility="collapsed", format_func=lambda n: acc_label(n) if n else "모든 계좌")
+        if pick:
+            items = [x for x in items if x["account"] == pick]
     merge = len({x["sym"] for x in items}) < len(items) and st.toggle("같은 종목 합쳐 보기", key="us_merge")
     ok = [x for x in items if x["p"]]
     value, cost = sum(x["qty"] * x["p"]["price"] for x in ok) * fx, sum(x["cost"] for x in ok) * fx
@@ -2315,7 +2400,7 @@ def us_tab():
 
 def copy_button():
     """전체 합계를 복사하는 버튼. 숫자는 아래 show_live가 화면에 숨겨 둔 글에서 읽어 늘 최신"""
-    components.html("""<style>body{margin:0}button{width:100%;height:44px;border-radius:12px;border:1px solid #94a3b877;background:#c9a866;color:#17130a;font:600 15px sans-serif}button.ok{background:#1b7f55}</style>
+    frame("""<style>body{margin:0}button{width:100%;height:44px;border-radius:12px;border:1px solid #94a3b877;background:#c9a866;color:#17130a;font:600 15px sans-serif}button.ok{background:#1b7f55}</style>
 <button id="b">자산노트에 넣을 숫자 복사</button><script>
 const b=document.getElementById('b'),say=(t,c)=>{b.textContent=t;b.className=c;setTimeout(()=>{b.textContent='자산노트에 넣을 숫자 복사';b.className=''},4000)};
 b.onclick=async()=>{let t='';try{t=[...parent.document.querySelectorAll('.for-note')].map(e=>e.textContent.trim()).filter(Boolean).pop()||''}catch{}
@@ -2324,7 +2409,7 @@ b.onclick=async()=>{let t='';try{t=[...parent.document.querySelectorAll('.for-no
  let done=false;try{done=document.execCommand('copy')}catch{}a.remove();
  if(!done)try{await navigator.clipboard.writeText(t);done=true}catch{}
  say(done?'복사했어요. 자산노트에 붙여넣으세요':'복사하지 못했어요. 다시 눌러 주세요',done?'ok':'')};
-</script>""", height=46)
+</script>""", 46)
 
 def my_stocks_tab():
     if len(MY_PASSWORD) < 6:
