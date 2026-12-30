@@ -38,14 +38,17 @@ st.markdown("""<style>
 [class*="st-key-card_"] [data-testid="stElementContainer"]:has(.stButton),[class*="st-key-card_"] .stElementContainer:has(.stButton){position:absolute!important;inset:0;z-index:2;width:100%!important;height:100%}
 [class*="st-key-card_"] .stButton,[class*="st-key-card_"] .stButton>*{height:100%;width:100%}
 [class*="st-key-card_"] .stButton button{height:100%;width:100%;opacity:0;cursor:pointer}
-[data-testid="stLayoutWrapper"]:has(>.st-key-home_link){height:0!important;margin-bottom:-1rem;overflow:visible;z-index:5}
-.st-key-home_link{height:34px!important;flex-direction:row!important;flex-wrap:nowrap!important;justify-content:flex-end;align-items:center;gap:8px!important}.st-key-home_link>*,.st-key-home_link [data-testid=stElementContainer]{width:auto!important;flex:0 0 auto!important}
-[data-testid="stLayoutWrapper"]:has(>.st-key-home_link){pointer-events:none}
+.st-key-home_link{height:34px!important;align-items:flex-end}.st-key-home_link>*,.st-key-home_link [data-testid=stElementContainer]{width:auto!important}
+[data-testid="stLayoutWrapper"]:has(>.st-key-shot_box){height:0!important;margin-bottom:-1rem;overflow:visible;z-index:5;pointer-events:none}
+.st-key-shot_box{height:34px!important;align-items:flex-end}.st-key-shot_box>*,.st-key-shot_box [data-testid=stElementContainer]{width:auto!important}
+.st-key-home_link a,.st-key-shot_box button{min-height:34px;padding:2px 12px;pointer-events:auto;white-space:nowrap}
 [class*="st-key-card_sum"]{border-top:0!important}
-.st-key-home_link a,.st-key-home_link button{min-height:34px;padding:2px 12px;pointer-events:auto;white-space:nowrap}
-@media(max-width:720px){[data-testid="stTabs"] [role="tablist"]{gap:.55rem!important}[data-testid="stTabs"] [role="tab"] p{font-size:15px!important}[data-testid="stLayoutWrapper"]:has(>.st-key-home_link){height:34px!important;margin-bottom:-.7rem}}
+[class*="st-key-menu_"] button{border:0!important;background:none!important;padding:4px 8px!important;min-height:36px;border-radius:0!important}
+[class*="st-key-menu_"] button p{font-size:15px;opacity:.65}[class*="st-key-menu_"] button:is([data-testid*="Active"],[aria-checked=true]){border-bottom:2px solid #c9a866!important}[class*="st-key-menu_"] button:is([data-testid*="Active"],[aria-checked=true]) p{opacity:1;font-weight:700}
+[class*="st-key-menu_"] [data-testid=stButtonGroup]>div,[class*="st-key-menu_"] [data-testid=stButtonGroup]{gap:2px 4px!important}
+@media(max-width:720px){[class*="st-key-menu_"] button{padding:4px 5px!important}[class*="st-key-menu_"] button p{font-size:14px}}
 [class*="st-key-card_"]:has(button:active){background:#94a3b822}
-[data-testid="stTabs"] [role="tab"] p{font-size:16px!important;font-weight:600}
+[data-testid="stTabs"] [role="tab"] p{font-size:18px!important;font-weight:700}
 .stButton button[kind="primary"],[data-testid="stBaseButton-primaryFormSubmit"],[data-testid="stBaseButton-primary"]{background:#c9a866!important;border-color:#c9a866!important;color:#17130a!important;font-weight:700}
 [class*="st-key-card_"]:has(button:focus-visible){outline:2px solid #c9a866;border-radius:8px}
 </style>""", unsafe_allow_html=True)
@@ -257,6 +260,32 @@ class KISClient:
                 break
             time.sleep(0.5)
         return {}
+
+    def us_rank(self, kind, tick=None):
+        """미국 순위(뉴욕, 나스닥, 아멕스). kind는 amount나 gain"""
+        self.last_error, found = "", {}
+        path, tr_id, more = {"amount": ("trade-pbmn", "HHDFS76320010", {"PRC1": "", "PRC2": ""}), "gain": ("updown-rate", "HHDFS76290000", {"GUBN": "1"})}[kind]
+        for i, exch in enumerate(("NAS", "NYS", "AMS")):
+            data = self._overseas(f"/uapi/overseas-stock/v1/ranking/{path}", tr_id,
+                                  {"EXCD": exch, "NDAY": "0", "VOL_RANG": "3", "AUTH": "", "KEYB": "", **more})
+            if not data:
+                self.last_error = "미국 순위를 일부 받지 못했어요."
+            for x in data.get("output2") or []:
+                sym, price = str(x.get("symb") or "").strip().upper(), num(x.get("last"))
+                if sym and price > 0:
+                    code = f"US:{(x.get('excd') or exch).strip()}:{sym}"
+                    found[code] = {"code": code, "name": (x.get("name") or x.get("ename") or sym).strip(), "price": price, "pct": num(x.get("rate")),
+                                   "vol": num(x.get("tvol")), "amount": num(x.get("tamt")) or price * num(x.get("tvol")), "exact": True}
+            if tick:
+                tick((i + 1) / 3)
+            time.sleep(0.08)
+        return sorted(found.values(), key=lambda x: -x["pct" if kind == "gain" else "amount"])
+
+    def hot_codes(self):
+        """한국투자증권 HTS에서 지금 많이 조회하는 20종목 코드 (1위부터)"""
+        data = self._overseas("/uapi/domestic-stock/v1/ranking/hts-top-view", "HHMCM000100C0", {})
+        rows = data.get("output1") or data.get("output") or []
+        return list(dict.fromkeys(x["mksc_shrn_iscd"].strip() for x in rows if x.get("mksc_shrn_iscd")))[:20]
 
     def get_us_price(self, code):
         """미국 종목 현재가와 환율. code는 US:NAS:NVDA"""
@@ -1560,6 +1589,13 @@ def pick_result(where, code):
     key = f"open_{where}"
     st.session_state[key] = None if st.session_state.get(key) == code else code
 
+def trade_amount(x):
+    """거래대금. 미국 종목은 달러로"""
+    if ":" not in x["code"]:
+        return won_amount(x["amount"])
+    v = x["amount"]
+    return f"{v / 1e8:,.1f}억 달러" if v >= 1e8 else f"{v / 1e4:,.0f}만 달러"
+
 def won_amount(v):
     return f"{v / 1e12:,.2f}조" if v >= 1e12 else f"{v / 1e8:,.0f}억"
 
@@ -1567,11 +1603,12 @@ def result_cards(where, rows, limit=60):
     """결과 목록. 누르면 차트가 펼쳐짐"""
     for x in rows[:limit]:
         opened = st.session_state.get(f"open_{where}") == x["code"]
+        price = f"${x['price']:,.2f}" if ":" in x["code"] else f"{x['price']:,.0f}원"
         with keyed(f"card_{where}_{x['code']}"):
             st.markdown(f"<div style='display:flex;justify-content:space-between;gap:8px;padding:10px 2px'>"
                         f"<div style='min-width:0'><div style='font-size:17px;font-weight:700'>{html.escape(x['name'])} <span style='font-size:13px;opacity:.6'>{'▲ 닫기' if opened else '차트 ›'}</span></div>"
                         f"<div style='font-size:13px;opacity:.75'>{html.escape(x['sub'])}</div></div>"
-                        f"<div style='text-align:right;white-space:nowrap'><div style='font-size:17px;font-weight:700'>{x['price']:,.0f}원</div>"
+                        f"<div style='text-align:right;white-space:nowrap'><div style='font-size:17px;font-weight:700'>{price}</div>"
                         f"<div style='font-size:14px;font-weight:600;color:{color(x['pct'])}'>{x['pct']:+.2f}%</div></div></div>", unsafe_allow_html=True)
             st.button(f"{x['name']} 차트", key=f"pick_{where}_{x['code']}", on_click=pick_result, args=(where, x["code"]))
         if opened:
@@ -1600,19 +1637,26 @@ def ready_client():
 def nothing(client):
     st.warning("순위를 받지 못했어요. " + (client.last_error or "장이 시작되기 전에는 순위가 비어 있을 수 있어요."))
 
+US_COLS = [("name", "종목명"), ("code", "코드"), ("price", "현재가(달러)"), ("pct", "등락률(%)"), ("amount", "거래대금(달러)")]
 BASE_COLS = [("name", "종목명"), ("code", "코드"), ("price", "현재가"), ("pct", "등락률(%)"), ("amount", "거래대금(원)")]
 
 @st.fragment
-def gain_tab():
-    st.subheader("급등 종목")
-    threshold = st.slider("상승률 기준 (%)", 5, 29, 15, key="gain_min")
-    if st.button("📊 찾기", key="gain_go", type="primary"):
+def gain_tab(us=False):
+    me = "ugain" if us else "gain"
+    threshold = st.slider("상승률 기준 (%)", 5, 50 if us else 29, 10 if us else 15, key=f"{me}_min")
+    if us:
+        st.caption("1달러가 안 되거나 거래대금이 100만 달러보다 적은 종목은 뺐어요.")
+    if st.button("찾기", key=f"{me}_go", type="primary"):
         client = ready_client()
         if client:
             bar = st.progress(0.0, "전체 종목의 등락률을 확인하는 중...")
-            found = client.by_gain(threshold, lambda v: bar.progress(min(v, 1.0) * 0.6, "전체 종목의 등락률을 확인하는 중..."))
-            error = client.last_error
-            top = client.by_amount(lambda v: bar.progress(0.6 + v * 0.4, "거래대금을 확인하는 중..."))
+            if us:
+                top = [x for x in client.us_rank("gain", bar.progress) if x["price"] >= 1 and x["amount"] >= 1e6]
+                found, error = {x["code"]: x for x in top if x["pct"] >= threshold}, client.last_error
+            else:
+                found = client.by_gain(threshold, lambda v: bar.progress(min(v, 1.0) * 0.6, "전체 종목의 등락률을 확인하는 중..."))
+                error = client.last_error
+                top = client.by_amount(lambda v: bar.progress(0.6 + v * 0.4, "거래대금을 확인하는 중..."))
             bar.empty()
             for x in top:  # 거래대금 순위에 있으면 정확한 값으로 바꿈
                 if x["pct"] >= threshold:
@@ -1620,34 +1664,34 @@ def gain_tab():
             if not found and not top:
                 nothing(client)
             else:
-                st.session_state["gain"] = {"rows": sorted(found.values(), key=lambda x: -x["pct"]), "min": threshold,
+                st.session_state[me] = {"rows": sorted(found.values(), key=lambda x: -x["pct"]), "min": threshold,
                                             "time": f"{dt.now(KST):%m월 %d일 %H:%M}", "error": error}
-    got = st.session_state.get("gain")
+    got = st.session_state.get(me)
     if got:
         rows = got["rows"]
         st.markdown(f"**{got['min']}% 이상 오른 종목 {len(rows)}개** ({got['time']})")
         if got["error"]:
             st.caption(f"일부 조회가 실패해 빠진 종목이 있을 수 있어요: {got['error']}")
         for x in rows:
-            x["sub"] = f"거래대금 {'' if x['exact'] else '약 '}{won_amount(x['amount'])}"
-        result_cards("gain", rows)
+            x["sub"] = f"거래대금 {'' if x['exact'] else '약 '}{trade_amount(x)}"
+        result_cards(me, rows)
         if rows:
-            csv_button("급등", rows, BASE_COLS)
+            csv_button("미국급등" if us else "급등", rows, US_COLS if us else BASE_COLS)
 
 @st.fragment
-def bb3_tab():
-    st.subheader("BB3 + MACD")
-    count = st.slider("조사 종목 수 (거래대금 순)", 50, 300, 150, 50, key="bb3_n")
+def bb3_tab(us=False):
+    me = "ubb3" if us else "bb3"
+    count = st.slider("조사 종목 수 (거래대금 순)", 50, 200 if us else 300, 100 if us else 150, 50, key=f"{me}_n")
     st.caption(f"차트를 하나씩 받아서 {count}종목이면 {max(1, round(count * 0.35 / 60))}분쯤 걸려요. 끝날 때까지 화면을 닫지 마세요.")
-    if st.button("🔍 찾기", key="bb3_go", type="primary"):
+    if st.button("찾기", key=f"{me}_go", type="primary"):
         client = ready_client()
         if client:
             bar = st.progress(0.0, "종목을 고르는 중...")
-            top = client.by_amount()[:count]
+            top = (client.us_rank("amount") if us else client.by_amount())[:count]
             rows, fail = [], 0
             for i, x in enumerate(top):
                 bar.progress((i + 1) / len(top), f"{x['name']} ({i + 1}/{len(top)})")
-                sig = check_bb3_macd(client.get_daily_chart(x["code"]))
+                sig = check_bb3_macd((client.get_us_chart if us else client.get_daily_chart)(x["code"]))
                 if sig and sig["gap"] is not None:
                     rows.append({**x, "bb3": bool(sig["bb3_touch"]), "gold": "골든" in sig["macd_state"], "macd": sig["macd_state"], "gap": sig["gap"]})
                 else:
@@ -1657,8 +1701,8 @@ def bb3_tab():
             if not top:
                 nothing(client)
             else:
-                st.session_state["bb3"] = {"rows": rows, "fail": fail, "time": f"{dt.now(KST):%m월 %d일 %H:%M}"}
-    got = st.session_state.get("bb3")
+                st.session_state[me] = {"rows": rows, "fail": fail, "time": f"{dt.now(KST):%m월 %d일 %H:%M}"}
+    got = st.session_state.get(me)
     if got:
         rows = got["rows"]
         for x in rows:
@@ -1671,33 +1715,70 @@ def bb3_tab():
         for name, part in (("⭐ 둘 다: BB3 터치 + 골든크로스", both), ("🟢 BB3 하단 터치 (최근 5일)", touch),
                            ("🟠 MACD 골든크로스 (오늘)", gold), ("👀 BB3 하단에 가까운 10종목", near)):
             st.markdown(f"##### {name}: {len(part)}개")
-            result_cards("bb3", part)
+            result_cards(me, part)
         if rows:
-            csv_button("BB3MACD", rows, BASE_COLS + [("bb3", "BB3 터치"), ("macd", "MACD"), ("gap", "BB3 하단까지(%)")])
+            csv_button("미국BB3MACD" if us else "BB3MACD", rows, (US_COLS if us else BASE_COLS) + [("bb3", "BB3 터치"), ("macd", "MACD"), ("gap", "BB3 하단까지(%)")])
 
 @st.fragment
-def amount_tab():
-    st.subheader("거래대금 상위")
-    low = st.slider("거래대금 기준 (억)", 100, 3000, 500, 100, key="amt_min")
-    if st.button("📊 찾기", key="amt_go", type="primary"):
+def amount_tab(us=False):
+    me = "uamt" if us else "amt"
+    low = st.slider("거래대금 기준 (억 달러)", 1, 50, 5, key="uamt_min") if us else st.slider("거래대금 기준 (억)", 100, 3000, 500, 100, key="amt_min")
+    if st.button("찾기", key=f"{me}_go", type="primary"):
         client = ready_client()
         if client:
             bar = st.progress(0.0, "거래대금을 확인하는 중...")
-            top = client.by_amount(lambda v: bar.progress(min(v, 1.0), "거래대금을 확인하는 중..."))
+            top = client.us_rank("amount", bar.progress) if us else client.by_amount(lambda v: bar.progress(min(v, 1.0), "거래대금을 확인하는 중..."))
             bar.empty()
             if top:
-                st.session_state["amt"] = {"rows": top, "time": f"{dt.now(KST):%m월 %d일 %H:%M}"}
+                st.session_state[me] = {"rows": top, "time": f"{dt.now(KST):%m월 %d일 %H:%M}"}
             else:
                 nothing(client)
-    got = st.session_state.get("amt")
+    got = st.session_state.get(me)
     if got:
         rows = [x for x in got["rows"] if x["amount"] >= low * 1e8]
-        st.markdown(f"**{low:,}억 넘게 거래된 종목 {len(rows)}개** ({got['time']})")
+        st.markdown(f"**{low:,}억{' 달러' if us else ''} 넘게 거래된 종목 {len(rows)}개** ({got['time']})")
         for x in rows:
-            x["sub"] = f"거래대금 {won_amount(x['amount'])}"
-        result_cards("amt", rows)
+            x["sub"] = f"거래대금 {trade_amount(x)}"
+        result_cards(me, rows)
         if rows:
-            csv_button("거래대금", rows, BASE_COLS)
+            csv_button("미국거래대금" if us else "거래대금", rows, US_COLS if us else BASE_COLS)
+
+@st.cache_data(ttl=30, show_spinner="많이 보는 종목을 확인하는 중...")
+def hot_list(us):
+    """[(코드, 이름)] 1위부터. 받지 못하면 오류를 내서 기억하지 않음"""
+    client = get_kis_client()
+    if not us:
+        codes = client.hot_codes() if client.authenticate() else []
+        if not codes:
+            raise ValueError("no data")
+        names = {v: k for k, v in load_codes().items()}
+        return [(c, names.get(c, c)) for c in codes]
+    data = requests.get("https://query1.finance.yahoo.com/v1/finance/trending/US?count=50", timeout=8, headers={"User-Agent": "Mozilla/5.0"}).json()
+    known, out = load_us_codes(), []
+    for x in data["finance"]["result"][0]["quotes"]:
+        sym = x["symbol"].replace("-", "/")
+        if sym in known:  # 지수, 코인, 다른 나라 종목은 뺌
+            out.append((f"US:{known[sym][0]}:{sym}", known[sym][1]))
+    out = list(dict.fromkeys(out))
+    if not out:
+        raise ValueError("no data")
+    return out[:20]
+
+@st.fragment(run_every=15)
+def hot_tab(us=False):
+    where = "uhot" if us else "hot"
+    try:
+        top = hot_list(us)
+    except Exception:
+        st.warning("지금은 순위를 받지 못했어요. 잠시 뒤 저절로 다시 해요.")
+        return
+    prices = live_prices(tuple(sorted(c for c, _ in top)), where) or {}
+    rows = []
+    for i, (code, name) in enumerate(top, 1):
+        p = prices.get(code, (None, 0))[0]
+        rows.append({"code": code, "name": f"{i}. {name}", "price": p["price"] if p else 0, "pct": p["pct"] if p else 0, "sub": code.split(":")[-1] if p else "시세를 못 받았어요"})
+    st.caption(f"{'야후 파이낸스에서 지금 많이 찾는 미국 종목' if us else '한국투자증권에서 지금 많이 조회하는 종목'} 1~{len(rows)}위예요. {dt.now(KST):%H:%M:%S}, 저절로 새로 고쳐요.")
+    result_cards(where, rows)
 
 def pick_acc(rows, acc=""):
     """증권사와 계좌를 목록에서 고름. 목록에 없으면 새로 적을 수 있음"""
@@ -2553,6 +2634,29 @@ def my_stocks_tab():
     show_live()
     change_password()
 
+MENU = ["내 주식", "실시간 조회", "BB3+MACD", "급등", "거래대금"]
+
+@st.fragment
+def country(us):
+    """한국, 미국 화면. 아래 메뉴에서 고른 것만 그림"""
+    where = "us" if us else "kr"
+    with keyed(f"menu_{where}"):
+        key = f"menu_pick_{where}"
+        def keep():  # 고른 메뉴를 다시 눌러도 꺼지지 않게
+            st.session_state[key] = st.session_state[key] or st.session_state.get(key + "_was", MENU[0])
+            st.session_state[key + "_was"] = st.session_state[key]
+        pick = st.pills("메뉴", MENU, default=MENU[0], key=key, label_visibility="collapsed", on_change=keep)
+    if pick == "실시간 조회":
+        hot_tab(us)
+    elif pick == "BB3+MACD":
+        bb3_tab(us)
+    elif pick == "급등":
+        gain_tab(us)
+    elif pick == "거래대금":
+        amount_tab(us)
+    else:
+        us_tab() if us else my_stocks_tab()
+
 # ═══════════════════════════════════════════════════════════
 #   메인 UI - TAB
 # ═══════════════════════════════════════════════════════════
@@ -2561,20 +2665,15 @@ if not APP_KEY or not APP_SECRET:
     st.info("Streamlit Cloud Secrets에 APP_KEY, APP_SECRET을 입력하세요.")
 else:
     with keyed("home_link"):
+        st.link_button("← 자산노트로 돌아가기", HOME_URL)
+    with keyed("shot_box"):
         if GIST_TOKEN and st.session_state.get("my_ok") == login_box()["round"]:
             shot_button()
-        st.link_button("← 자산노트로 돌아가기", HOME_URL)
-    tab0, tab4, tab2, tab1, tab3 = st.tabs(["한국", "미국", "BB3+MACD", "급등", "거래대금"])
-    with tab0:
-        my_stocks_tab()
-    with tab4:
-        us_tab()
-    with tab1:
-        gain_tab()
-    with tab2:
-        bb3_tab()
-    with tab3:
-        amount_tab()
+    kr, us = st.tabs(["한국", "미국"])
+    with kr:
+        country(False)
+    with us:
+        country(True)
 
 st.markdown("---")
 st.markdown("""
