@@ -1409,6 +1409,159 @@ def yang_state(rows):
         text = f"양선이 아직 음선 아래 ({gap:+.1f}%), 주가는 양선 {'위' if over > 0 else '아래'}"
     return {"yang": yang[-1], "eum": eum[-1], "above": above[-1], "since": since, "over": over, "gap": gap, "text": text}
 
+def yang_trades(rows, cost):
+    """양선·음선 방법을 지난 시세에 그대로 해 봄. rows는 옛날부터 [(날짜, 시, 고, 저, 종)], cost는 한 번 사고파는 비용(%)
+    사기: 양선이 음선을 위로 통과한 뒤 종가가 양선 위인 첫날의 다음 날 시가 (통과 한 번에 한 번만). 팔기: 종가가 양선 아래로 내려온 다음 날 시가"""
+    if len(rows) < 120:
+        return None
+    day = [x[0] for x in rows]
+    o, h, l, c = (np.array([x[k] for x in rows], float) for k in (1, 2, 3, 4))
+    mid = lambda n: (pd.Series(h).rolling(n).max() + pd.Series(l).rolling(n).min()).to_numpy() / 2
+    yang, eum = mid(26), pd.Series(mid(52)).shift(25).to_numpy()
+    first, last = 76, len(rows) - 1
+    trades, hold, ready, money, worst, peak = [], None, False, 1.0, 0.0, 1.0
+    for i in range(first + 1, last + 1):
+        if hold:  # 가진 동안 날마다 평가해서 가장 크게 줄었을 때를 잼
+            now = money * c[i] / hold["price"]
+            peak = max(peak, now)
+            worst = min(worst, now / peak - 1)
+        above = yang[i] > eum[i]
+        if above and not yang[i - 1] > eum[i - 1]:
+            ready = True
+        if not above:
+            ready = False
+        if i == last:
+            break
+        if hold:
+            if c[i] < yang[i]:
+                gain = o[i + 1] / hold["price"] * (1 - cost / 100) - 1
+                money *= 1 + gain
+                peak = max(peak, money)
+                worst = min(worst, money / peak - 1)
+                trades.append({"buy": hold["day"], "sell": day[i + 1], "days": i + 1 - hold["i"], "gain": gain * 100})
+                hold = None
+        elif ready and c[i] > yang[i]:
+            hold, ready = {"day": day[i + 1], "i": i + 1, "price": o[i + 1]}, False
+    keep = None
+    if hold:
+        keep = {"buy": hold["day"], "gain": (c[last] / hold["price"] - 1) * 100}
+        money *= c[last] / hold["price"]
+    return {"trades": trades, "keep": keep, "total": (money - 1) * 100, "worst": worst * 100, "stay": (c[last] / o[first + 1] - 1) * 100, "from": day[first + 1], "to": day[last]}
+
+def five_years(client, code):
+    """옛날 일봉과 최근 일봉을 이어 붙임"""
+    text, when = past_box()["data"].get(code, ("", 0))
+    if time.time() - when > 43200:
+        text = fetch_past(client, code) or text
+    new = (client.get_us_chart if ":" in code else client.get_daily_chart)(code)
+    if not text or not new:
+        return []
+    out = {}
+    for x in (text + ";" + day_text(new)).split(";"):
+        p = x.split(",")
+        out[p[0]] = ("20" + p[0], *map(float, p[1:5]))
+    return [out[k] for k in sorted(out)]
+
+def test_cost(code):
+    return 0.5 if ":" in code else 0.25
+
+def dots(d):
+    return f"{d[2:4]}.{d[4:6]}.{d[6:]}"
+
+def test_numbers(trades):
+    """거래 목록의 성적: 횟수, 이긴 비율, 평균 이익, 평균 손실, 한 번 평균"""
+    win, lose = [t["gain"] for t in trades if t["gain"] > 0], [t["gain"] for t in trades if t["gain"] <= 0]
+    avg = lambda v: sum(v) / len(v) if v else 0.0
+    return len(trades), len(win), len(win) / len(trades) * 100 if trades else 0.0, avg(win), avg(lose), avg(win + lose)
+
+def test_table(cells):
+    """이름과 값을 두 칸씩 보여주는 표. 값은 (글, 색을 정할 숫자나 None)"""
+    line = "".join(f"<div style='padding:8px 10px;border:1px solid #94a3b833;border-radius:10px'><div style='font-size:12px;opacity:.65'>{a}</div>"
+                   f"<div style='font-size:17px;font-weight:700{';color:' + color(v) if v is not None else ''}'>{b}</div></div>" for a, b, v in cells)
+    st.markdown(f"<div style='display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:4px 0 10px'>{line}</div>", unsafe_allow_html=True)
+
+@st.fragment
+def yang_test_one(code, where):
+    """차트 밑의 단추: 이 종목에서 지난 5년 동안 통했는지"""
+    key = f"yt_{where}_{code}"
+    if st.button("양·음선 5년 검증", key=f"{key}_go"):
+        client = ready_client()
+        if client:
+            with st.spinner("5년 치 시세로 계산하는 중..."):
+                st.session_state[key] = yang_trades(five_years(client, code), test_cost(code)) or "short"
+    got = st.session_state.get(key)
+    if got == "short":
+        st.info("시세를 못 받았거나 상장한 지 얼마 안 돼서 계산할 수 없어요.")
+    elif got:
+        n, win, rate, up, down, avg = test_numbers(got["trades"])
+        st.markdown(f"**{dots(got['from'])} ~ {dots(got['to'])}, 이 방법대로 했다면**")
+        test_table([("이 방법 수익률", f"{got['total']:+.1f}%", got["total"]), ("그냥 들고 있었다면", f"{got['stay']:+.1f}%", got["stay"]),
+                    ("사고판 횟수", f"{n}번 중 {win}번 이익", None), ("이긴 비율", f"{rate:.0f}%", None),
+                    ("이익일 때 평균", f"{up:+.1f}%" if win else "없음", up), ("손실일 때 평균", f"{down:+.1f}%" if win < n else "없음", down),
+                    ("한 번에 평균", f"{avg:+.1f}%", avg), ("가장 크게 줄었을 때", f"{got['worst']:.1f}%", got["worst"])])
+        if got["keep"]:
+            st.caption(f"{dots(got['keep']['buy'])}에 사서 지금도 가지고 있는 중이에요 ({got['keep']['gain']:+.1f}%). 횟수에는 넣지 않았어요.")
+        if got["trades"]:
+            with st.expander("사고판 날 보기"):
+                line = "<div style='display:flex;justify-content:space-between;gap:8px;padding:5px 2px;border-bottom:1px solid #94a3b833;font-size:14px'><span>{}</span><b style='color:{}'>{:+.1f}%</b></div>"
+                st.markdown("".join(line.format(f"{dots(t['buy'])} → {dots(t['sell'])} <span style='opacity:.6'>{t['days']}일</span>", color(t["gain"]), t["gain"]) for t in reversed(got["trades"])), unsafe_allow_html=True)
+        st.caption(f"신호가 난 다음 날 시가에 사고팔고, 한 번에 비용 {test_cost(code)}%를 뺀 계산이에요. " + ("10번도 안 되는 결과는 우연일 수 있어요. " if n < 10 else "") + "지난 성적이 앞으로도 그렇다는 뜻은 아니에요.")
+
+@st.fragment
+def yang_test_many(us=False):
+    """여러 종목을 한꺼번에 검증"""
+    me = "uyt_all" if us else "yt_all"
+    count = st.slider("검증할 종목 수 (거래대금 순)", 10, 100, 30, 10, key=f"{me}_n")
+    st.caption(f"종목마다 5년 치를 받아서 {count}종목이면 {max(1, round(count * 2 / 60))}~{max(2, round(count * 4 / 60))}분쯤 걸려요. 끝날 때까지 화면을 닫지 마세요.")
+    if st.button("5년 검증 시작", key=f"{me}_go", type="primary"):
+        client = ready_client()
+        if client:
+            bar = st.progress(0.0, "종목을 고르는 중...")
+            top, done = (client.us_rank("amount") if us else client.by_amount())[:count], []
+            for i, x in enumerate(top):
+                bar.progress((i + 1) / len(top), f"{x['name']} ({i + 1}/{len(top)})")
+                try:
+                    res = yang_trades(five_years(client, x["code"]), test_cost(x["code"]))
+                except (ValueError, IndexError):
+                    res = None
+                if res:
+                    done.append({"name": x["name"], "code": x["code"], **res})
+            bar.empty()
+            if not top:
+                nothing(client)
+            else:
+                st.session_state[me] = {"done": done, "skip": len(top) - len(done), "time": f"{dt.now(KST):%m월 %d일 %H:%M}"}
+    got = st.session_state.get(me)
+    if not got:
+        return
+    done = got["done"]
+    if not done:
+        st.info("계산할 수 있는 종목이 없었어요. 잠시 뒤 다시 해 주세요.")
+        return
+    every = [t for d in done for t in d["trades"]]
+    n, win, rate, up, down, avg = test_numbers(every)
+    mean = lambda k: sum(d[k] for d in done) / len(done)
+    middle = lambda k: float(np.median([d[k] for d in done]))
+    better = sum(d["total"] > d["stay"] for d in done)
+    st.markdown(f"**{len(done)}종목, 모두 {n:,}번 사고팔았을 때** ({got['time']})" + (f", 자료가 모자란 {got['skip']}종목은 뺐어요" if got["skip"] else ""))
+    test_table([("이긴 비율", f"{rate:.0f}% ({win}/{n})", None), ("한 번에 평균", f"{avg:+.2f}%", avg),
+                ("이익일 때 평균", f"{up:+.1f}%" if win else "없음", up), ("손실일 때 평균", f"{down:+.1f}%" if win < n else "없음", down),
+                ("이 방법, 가운데 종목", f"{middle('total'):+.1f}%", middle("total")), ("들고 있기, 가운데 종목", f"{middle('stay'):+.1f}%", middle("stay")),
+                ("이 방법, 전체 평균", f"{mean('total'):+.1f}%", mean("total")), ("들고 있기, 전체 평균", f"{mean('stay'):+.1f}%", mean("stay")),
+                ("들고 있기를 이긴 종목", f"{len(done)}개 중 {better}개", None), ("가장 크게 줄었을 때 평균", f"{mean('worst'):.1f}%", mean("worst"))])
+    line = "<div style='display:flex;justify-content:space-between;gap:8px;padding:5px 2px;border-bottom:1px solid #94a3b833;font-size:14px'><span>{}</span><span>{}</span></div>"
+    paint = lambda v: f"<b style='color:{color(v)}'>{v:+.1f}%</b>"
+    years = {}
+    for t in every:
+        years.setdefault(t["buy"][:4], []).append(t)
+    st.markdown("**산 해마다 한 번 평균**")
+    st.markdown("".join(line.format(f"{y}년 <span style='opacity:.6'>{len(v)}번, 이긴 비율 {test_numbers(v)[2]:.0f}%</span>", paint(test_numbers(v)[5])) for y, v in sorted(years.items(), reverse=True)), unsafe_allow_html=True)
+    with st.expander("종목마다 보기"):
+        st.caption("이 방법 수익률 / 그냥 들고 있었을 때")
+        st.markdown("".join(line.format(f"{html.escape(d['name'])} <span style='opacity:.6'>{len(d['trades'])}번</span>", f"{paint(d['total'])} / {paint(d['stay'])}") for d in sorted(done, key=lambda d: -d["total"])), unsafe_allow_html=True)
+    st.caption(f"신호가 난 다음 날 시가에 사고팔고 한 번에 비용 {0.5 if us else 0.25}%를 뺐어요. **지금 거래대금이 많은 종목**으로 계산해서, 이미 오른 종목이 많이 들어가 실제보다 좋게 나와요. "
+               "그래서 수익률만 보지 말고 '들고 있기'와 비교해 보세요. 지난 성적이 앞으로도 그렇다는 뜻은 아니에요.")
+
 def frame(page, height):
     try:
         st.iframe(page, height=height)
@@ -1430,31 +1583,39 @@ def past_days(code):
             box["busy"].add(code)
             box["tried"][code] = now
     if go:
-        def one(k):
-            until = datetime.datetime.now() - datetime.timedelta(days=100 + 135 * k)
-            for _ in range(3):
-                rows = (client.get_us_chart if ":" in code else client.get_daily_chart)(code, until=until)
-                time.sleep(0.1)
-                if rows is not None:
-                    return rows
-                time.sleep(0.4)
-            return None
         def work():
             try:
-                if client.authenticate():
-                    out = {}
-                    with ThreadPoolExecutor(3) as pool:
-                        for part in pool.map(one, range(13)):
-                            if part is None:
-                                break  # 빈 구간이 생기지 않게 여기까지만
-                            out.update({x["date"]: x for x in part})
-                    if out:
-                        box["data"][code] = (day_text(out[d] for d in sorted(out)), time.time())
-                        for old in list(box["data"])[:-40]:
-                            box["data"].pop(old, None)
+                fetch_past(client, code)
             finally:
                 box["busy"].discard(code)
         threading.Thread(target=work, daemon=True).start()
+    return text
+
+def fetch_past(client, code):
+    """약 5년 치 일봉을 받아 past_box에 넣고 글로 돌려줌. 못 받으면 빈 글"""
+    box = past_box()
+    def one(k):
+        until = datetime.datetime.now() - datetime.timedelta(days=100 + 135 * k)
+        for _ in range(3):
+            rows = (client.get_us_chart if ":" in code else client.get_daily_chart)(code, until=until)
+            time.sleep(0.1)
+            if rows is not None:
+                return rows
+            time.sleep(0.4)
+        return None
+    out = {}
+    if client.authenticate():
+        with ThreadPoolExecutor(3) as pool:
+            for part in pool.map(one, range(13)):
+                if part is None:
+                    break  # 빈 구간이 생기지 않게 여기까지만
+                out.update({x["date"]: x for x in part})
+    if not out:
+        return ""
+    text = day_text(out[d] for d in sorted(out))
+    box["data"][code] = (text, time.time())
+    for old in list(box["data"])[:-40]:
+        box["data"].pop(old, None)
     return text
 
 def day_text(rows):
@@ -1571,6 +1732,7 @@ def draw_chart(row, where="my"):
     last, y = df.iloc[-1], yang_state(df.to_dict("records"))
     if y:
         st.caption(f"양선 {money(y['yang'])}, 음선 {money(y['eum'])}: {y['text']}")
+        yang_test_one(row["code"], where)
     st.caption(f"일봉 기준 BB3 하단 {money(last['lower'])} ({'최근 5일 안에 닿음' if sig['bb3_touch'] else '닿지 않음'}), "
                f"5일선 {money(last['ma5'])} ({'위' if last['close'] >= last['ma5'] else '아래'}), MACD {sig['macd_state']}. " + tip)
 
@@ -1780,6 +1942,8 @@ def bb3_tab(us=False):
 @st.fragment
 def yang_tab(us=False):
     me = "uyang" if us else "yang"
+    with st.expander("지난 5년 검증 (이 방법이 통했는지)"):
+        yang_test_many(us)
     count = st.slider("조사 종목 수 (거래대금 순)", 50, 200 if us else 300, 100 if us else 150, 50, key=f"{me}_n")
     st.caption(f"양선이 음선을 위로 통과하고 주가가 양선 위에 있는 종목을 찾아요. {count}종목이면 {max(1, round(count * 0.35 / 60))}분쯤 걸려요. 끝날 때까지 화면을 닫지 마세요.")
     if st.button("찾기", key=f"{me}_go", type="primary"):
