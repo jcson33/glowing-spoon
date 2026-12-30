@@ -2336,7 +2336,7 @@ def my_stocks_tab():
     edit_stocks()
     if NOTE_URL:
         keep_note(NOTE_URL)
-    if not note_box()["sent"] or note_box()["err"]:  # 저절로 보내지고 있으면 복사 버튼은 필요 없음
+    if not NOTE_URL or note_box()["err"]:  # 저절로 보내므로 못 보낼 때만 복사 버튼을 보임
         copy_button()
     show_live()
     change_password()
