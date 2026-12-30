@@ -546,6 +546,22 @@ def check_bb3_macd(data):
         "gap": (closes[-1] / lower[-1] - 1) * 100 if lower[-1] > 0 else None,
     }
 
+def back_day(data):
+    """BB3 하단에 닿은 뒤 처음으로 종가가 5일선 위로 올라온 날이 마지막 봉이나 그 앞 봉이면 알려줌 (70% 매수 자리)"""
+    if data is None or len(data) < 30:
+        return None
+    c, low = (np.array([d[k] for d in data], float) for k in ("close", "low"))
+    n, floor = len(c), calc_bollinger(c, 20, 3)[2]
+    m5 = pd.Series(c).rolling(5).mean().to_numpy()
+    hit = [i for i in range(max(19, n - 21), n) if low[i] <= floor[i] * 1.008]
+    if not hit:
+        return None
+    up = next((i for i in range(hit[-1] + 1, n) if c[i] > m5[i]), None)
+    if up is None or up < n - 2 or c[-1] < m5[-1]:
+        return None
+    day = lambda i: f"{int(str(data[i]['date'])[4:6])}/{int(str(data[i]['date'])[6:8])}"
+    return {"touch": day(hit[-1]), "up": day(up), "last": up == n - 1, "ma5": float(m5[-1])}
+
 # ═══════════════════════════════════════════════════════════
 #   내 종목 실시간
 # ═══════════════════════════════════════════════════════════
@@ -1915,9 +1931,10 @@ def bb3_tab(us=False):
             rows, fail = [], 0
             for i, x in enumerate(top):
                 bar.progress((i + 1) / len(top), f"{x['name']} ({i + 1}/{len(top)})")
-                sig = check_bb3_macd((client.get_us_chart if us else client.get_daily_chart)(x["code"]))
+                data = (client.get_us_chart if us else client.get_daily_chart)(x["code"])
+                sig = check_bb3_macd(data)
                 if sig and sig["gap"] is not None:
-                    rows.append({**x, "bb3": bool(sig["bb3_touch"]), "gold": "골든" in sig["macd_state"], "macd": sig["macd_state"], "gap": sig["gap"]})
+                    rows.append({**x, "bb3": bool(sig["bb3_touch"]), "gold": "골든" in sig["macd_state"], "macd": sig["macd_state"], "gap": sig["gap"], "back": back_day(data)})
                 else:
                     fail += 1
                 time.sleep(0.06)
@@ -1936,12 +1953,24 @@ def bb3_tab(us=False):
         gold = [x for x in rows if x["gold"] and not x["bb3"]]
         near = sorted([x for x in rows if not x["bb3"] and not x["gold"]], key=lambda x: x["gap"])[:10]
         st.markdown(f"**{len(rows)}종목을 조사했어요** ({got['time']})" + (f", 상장한 지 얼마 안 됐거나 차트를 못 받은 {got['fail']}종목은 뺐어요" if got["fail"] else ""))
+        back = []
+        for x in rows:
+            b = x.get("back")
+            x["back_text"] = f"{b['touch']} 닿음, {b['up']} 회복" if b else ""
+            if b:
+                line = f"${b['ma5']:,.2f}" if us else f"{b['ma5']:,.0f}원"
+                back.append({**x, "sub": f"BB3 {b['touch']} 닿음, 5일선 {b['up']} 회복, 손절선(5일선) {line}"})
+        back.sort(key=lambda x: (not x["back"]["last"], -x["amount"]))
+        st.markdown(f"##### 🔴 BB3에 닿은 뒤 5일선 회복: {len(back)}개")
+        st.caption("정해둔 규칙의 70% 매수 자리예요. 장중에는 종가가 정해지기 전이라 바뀔 수 있어요." if back
+                   else "지금은 없어요. 자주 나오는 자리가 아니라 없는 날도 많아요.")
+        result_cards(me + "b", back)
         for name, part in (("⭐ 둘 다: BB3 터치 + 골든크로스", both), ("🟢 BB3 하단 터치 (최근 5일)", touch),
                            ("🟠 MACD 골든크로스 (오늘)", gold), ("👀 BB3 하단에 가까운 10종목", near)):
             st.markdown(f"##### {name}: {len(part)}개")
             result_cards(me, part)
         if rows:
-            csv_button("미국BB3MACD" if us else "BB3MACD", rows, (US_COLS if us else BASE_COLS) + [("bb3", "BB3 터치"), ("macd", "MACD"), ("gap", "BB3 하단까지(%)")])
+            csv_button("미국BB3MACD" if us else "BB3MACD", rows, (US_COLS if us else BASE_COLS) + [("bb3", "BB3 터치"), ("macd", "MACD"), ("gap", "BB3 하단까지(%)"), ("back_text", "5일선 회복")])
 
 @st.fragment
 def yang_tab(us=False):
