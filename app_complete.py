@@ -120,23 +120,22 @@ def num(v):
         return 0.0
 
 @st.cache_resource
-def _kis_client(version):
-    return KISClient({"APP_KEY": APP_KEY, "APP_SECRET": APP_SECRET, "BASE_URL": BASE_URL})
+def token_box(key):
+    """인증 토큰만 기억함. 프로그램을 새로 올려도 옛날 KISClient가 남아 있지 않게"""
+    return {"token": None, "time": 0, "lock": threading.Lock()}
 
 def get_kis_client():
-    try:
-        version = os.path.getmtime(__file__)
-    except (NameError, OSError):
-        version = 0
-    return _kis_client(version)
+    return KISClient({"APP_KEY": APP_KEY, "APP_SECRET": APP_SECRET, "BASE_URL": BASE_URL})
 
 class KISClient:
     def __init__(self, cfg):
         self.cfg = cfg
-        self.token = None
-        self.token_time = 0
+        self.box = token_box(hashlib.sha256(f"{cfg['APP_KEY']}|{cfg['APP_SECRET']}".encode()).hexdigest())
         self.last_error = ""
-        self.lock = threading.Lock()
+        self.lock = self.box["lock"]
+
+    token = property(lambda self: self.box["token"], lambda self, v: self.box.update(token=v))
+    token_time = property(lambda self: self.box["time"], lambda self, v: self.box.update(time=v))
 
     def authenticate(self):
         # 토큰은 하루 동안 쓸 수 있으므로 다시 발급받지 않고 재사용
