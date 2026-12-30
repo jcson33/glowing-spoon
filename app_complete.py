@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 from datetime import datetime as dt
 
 st.set_page_config(
-    page_title="KIS Dashboard Complete",
+    page_title="내 주식",
     page_icon="📊",
     layout="wide"
 )
@@ -45,9 +45,11 @@ st.markdown("""<style>
 [data-testid="stLayoutWrapper"]:has(>.st-key-home_link){pointer-events:none}
 [class*="st-key-card_sum"]{border-top:0!important}
 .st-key-home_link a{min-height:34px;padding:2px 12px;pointer-events:auto}
-@media(max-width:640px){[data-testid="stTabs"] [role="tablist"]{gap:.55rem!important}[data-testid="stTabs"] [role="tab"] p{font-size:13px!important}[data-testid="stLayoutWrapper"]:has(>.st-key-home_link){height:34px!important;margin-bottom:-.7rem}}
+@media(max-width:640px){[data-testid="stTabs"] [role="tablist"]{gap:.55rem!important}[data-testid="stTabs"] [role="tab"] p{font-size:15px!important}[data-testid="stLayoutWrapper"]:has(>.st-key-home_link){height:34px!important;margin-bottom:-.7rem}}
 [class*="st-key-card_"]:has(button:active){background:#94a3b822}
-[class*="st-key-card_"]:has(button:focus-visible){outline:2px solid #2f7bf6;border-radius:8px}
+[data-testid="stTabs"] [role="tab"] p{font-size:16px!important;font-weight:600}
+.stButton button[kind="primary"],[data-testid="stBaseButton-primaryFormSubmit"],[data-testid="stBaseButton-primary"]{background:#c9a866!important;border-color:#c9a866!important;color:#17130a!important;font-weight:700}
+[class*="st-key-card_"]:has(button:focus-visible){outline:2px solid #c9a866;border-radius:8px}
 </style>""", unsafe_allow_html=True)
 
 APP_KEY = st.secrets.get("APP_KEY", "")
@@ -1077,14 +1079,14 @@ def edit_stocks():
     if said:
         slot.success(said)
     if GIST_TOKEN:
-        with st.expander("📷 캡처로 한 번에 등록"):
+        with st.expander("캡처로 한 번에 등록"):
             try:
                 add_by_shot(load_rows()[0], st.session_state.get("form_no", 0))
             except StoreError as e:
                 st.error(str(e))
-            if st.session_state.get("undo") is not None and st.button("↩️ 방금 바꾼 것 되돌리기", key="undo_shot"):
+            if st.session_state.get("undo") is not None and st.button("방금 바꾼 것 되돌리기", key="undo_shot"):
                 store(st.session_state["undo"], "되돌렸어요.")
-    with st.expander("➕ 종목 추가 · 고치기"):
+    with st.expander("종목 추가 · 고치기"):
         if not GIST_TOKEN:
             st.markdown("**처음 한 번만** 저장 공간을 연결하면, 다음부터는 여기서 바로 추가할 수 있어요.\n\n"
                         "1. 아래 버튼을 눌러 GitHub 열쇠를 만들어요. **Expiration**은 No expiration, 체크는 **gist** 하나면 돼요.\n"
@@ -1208,7 +1210,7 @@ def edit_stocks():
                     st.error("읽지 못한 줄이 있어요: " + " / ".join(bad) if bad else "종목을 찾지 못했어요.")
                 else:
                     store(new, f"{len(new)}종목으로 바꿨어요.")
-        if st.session_state.get("undo") is not None and st.button("↩️ 방금 바꾼 것 되돌리기", key="undo_go"):
+        if st.session_state.get("undo") is not None and st.button("방금 바꾼 것 되돌리기", key="undo_go"):
             store(st.session_state["undo"], "되돌렸어요.")
 
 @st.cache_resource
@@ -1263,7 +1265,7 @@ def market_open():
     return now.weekday() < 5 and datetime.time(8, 0) <= now.time() <= datetime.time(20, 0)
 
 def color(v):  # 오르면 빨강, 내리면 파랑
-    return "#e5383b" if v > 0 else "#2f7bf6" if v < 0 else "#94a3b8"
+    return "#e5383b" if v > 0 else "#2f7bf6" if v < 0 else "#8690a0"
 
 def box(label, value, sub="", v=0):
     return (f"<div style='flex:1 1 0;min-width:0;border:1px solid #94a3b855;border-radius:12px;padding:8px 6px;text-align:center'>"
@@ -1354,7 +1356,7 @@ def result_cards(where, rows, limit=60):
         opened = st.session_state.get(f"open_{where}") == x["code"]
         with keyed(f"card_{where}_{x['code']}"):
             st.markdown(f"<div style='display:flex;justify-content:space-between;gap:8px;padding:10px 2px'>"
-                        f"<div style='min-width:0'><div style='font-size:17px;font-weight:700'>{html.escape(x['name'])} <span style='font-size:13px;opacity:.6'>{'▲ 닫기' if opened else '📈'}</span></div>"
+                        f"<div style='min-width:0'><div style='font-size:17px;font-weight:700'>{html.escape(x['name'])} <span style='font-size:13px;opacity:.6'>{'▲ 닫기' if opened else '차트 ›'}</span></div>"
                         f"<div style='font-size:13px;opacity:.75'>{html.escape(x['sub'])}</div></div>"
                         f"<div style='text-align:right;white-space:nowrap'><div style='font-size:17px;font-weight:700'>{x['price']:,.0f}원</div>"
                         f"<div style='font-size:14px;font-weight:600;color:{color(x['pct'])}'>{x['pct']:+.2f}%</div></div></div>", unsafe_allow_html=True)
@@ -1373,7 +1375,7 @@ def keyed(key):
 
 def csv_button(where, rows, cols):
     data = pd.DataFrame([{t: x.get(k) for k, t in cols} for x in rows]).to_csv(index=False).encode("utf-8-sig")
-    st.download_button("📥 CSV 다운로드", data, f"{where}_{dt.now(KST):%Y%m%d}.csv", "text/csv", key=f"csv_{where}")
+    st.download_button("CSV 다운로드", data, f"{where}_{dt.now(KST):%Y%m%d}.csv", "text/csv", key=f"csv_{where}")
 
 def ready_client():
     client = get_kis_client()
@@ -1389,7 +1391,7 @@ BASE_COLS = [("name", "종목명"), ("code", "코드"), ("price", "현재가"), 
 
 @st.fragment
 def gain_tab():
-    st.subheader("🚀 급등 종목")
+    st.subheader("급등 종목")
     threshold = st.slider("상승률 기준 (%)", 5, 29, 15, key="gain_min")
     if st.button("📊 찾기", key="gain_go", type="primary"):
         client = ready_client()
@@ -1421,7 +1423,7 @@ def gain_tab():
 
 @st.fragment
 def bb3_tab():
-    st.subheader("📈 BB3 + MACD")
+    st.subheader("BB3 + MACD")
     count = st.slider("조사 종목 수 (거래대금 순)", 50, 300, 150, 50, key="bb3_n")
     st.caption(f"차트를 하나씩 받아서 {count}종목이면 {max(1, round(count * 0.35 / 60))}분쯤 걸려요. 끝날 때까지 화면을 닫지 마세요.")
     if st.button("🔍 찾기", key="bb3_go", type="primary"):
@@ -1462,7 +1464,7 @@ def bb3_tab():
 
 @st.fragment
 def amount_tab():
-    st.subheader("💰 거래대금 상위")
+    st.subheader("거래대금 상위")
     low = st.slider("거래대금 기준 (억)", 100, 3000, 500, 100, key="amt_min")
     if st.button("📊 찾기", key="amt_go", type="primary"):
         client = ready_client()
@@ -1592,7 +1594,7 @@ def show_live():
     if bad:
         st.warning("읽지 못한 줄이 있어요: " + " / ".join(bad))
     if not rows:
-        st.info("아직 종목이 없어요. 위의 '➕ 종목 추가 · 고치기'를 눌러 넣어 주세요.")
+        st.info("아직 종목이 없어요. 위의 '종목 추가 · 고치기'를 눌러 넣어 주세요.")
         return
     money = load_money()
     prices = live_prices(tuple(sorted({r["code"] for r in rows if r["code"]})))
@@ -1677,7 +1679,7 @@ def show_live():
             sums = (f"<span style='font-size:15px;margin-left:auto'>{v:,.0f}원 <b style='color:{color(gain)}'>{gain:+,.0f}원"
                     + (f" ({gain / c * 100:+.1f}%)" if c else "") + "</b></span>") if len(groups) > 1 else ""
             st.markdown(f"<div style='display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 10px;background:#94a3b822;border-radius:10px;padding:8px 10px;margin-top:6px'>"
-                        f"<b style='font-size:16px'>🏦 {html.escape(title)}</b>{sums}{more}</div>", unsafe_allow_html=True)
+                        f"<b style='font-size:16px'>{html.escape(title)}</b>{sums}{more}</div>", unsafe_allow_html=True)
         name = html.escape(r["name"])
         info = f"{r['qty']:,.0f}주, 평균 {r['avg']:,.0f}원" + (f", {html.escape(acc_label(r['account']))}" if by == "broker" else "")
         if r["p"]:
@@ -1693,7 +1695,7 @@ def show_live():
                 + (f"<span><span style='opacity:.65'>총 평가</span> <b>{r['qty'] * r['p']['price']:,.0f}원</b></span>" if r["p"] else "") + "</div>")
         opened = st.session_state.get("my_chart") == r["i"]
         card = (f"<div style='display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 8px;padding:10px 2px'>"
-                  f"<div><div style='font-size:17px;font-weight:700'>{name} <span style='font-size:13px;opacity:.6'>{'▲ 닫기' if opened else '📈 차트'}</span></div><div style='font-size:13px;opacity:.7'>{info}</div></div>"
+                  f"<div><div style='font-size:17px;font-weight:700'>{name} <span style='font-size:13px;opacity:.6'>{'▲ 닫기' if opened else '차트 ›'}</span></div><div style='font-size:13px;opacity:.7'>{info}</div></div>"
                   f"<div style='text-align:right;margin-left:auto'>{right}</div>{sums}</div>")
         try:
             place = st.container(key=f"card_{r['i']}")
@@ -2056,12 +2058,12 @@ def edit_us():
     slot = st.container()  # 알림이 생겨도 펼친 칸이 닫히지 않게
     if said:
         slot.success(said)
-    with st.expander("📷 캡처로 한 번에 등록"):
+    with st.expander("캡처로 한 번에 등록"):
         try:
             add_by_shot(load_rows()[0], st.session_state.get("form_no", 0), only_us=True)
         except StoreError as e:
             st.error(str(e))
-    with st.expander("➕ 추가 · 고치기 · 배당"):
+    with st.expander("추가 · 고치기 · 배당"):
         try:
             items, kr = load_us(), load_rows()[0]
         except StoreError as e:
@@ -2165,7 +2167,7 @@ def edit_us():
                     elif not (old["on"] and old["amount"]):
                         new["since"] = us_day(True)  # 쉬던 날은 모으지 않은 것으로
                     store_us(items[:i] + [new] + items[i + 1:], f"{x['name']}을(를) 고쳤어요.")
-        if st.session_state.get("us_undo") is not None and st.button("↩️ 방금 바꾼 것 되돌리기", key="us_undo_go"):
+        if st.session_state.get("us_undo") is not None and st.button("방금 바꾼 것 되돌리기", key="us_undo_go"):
             store_us(st.session_state["us_undo"], "되돌렸어요.")
 
 def us_open():
@@ -2180,7 +2182,7 @@ def show_us():
         st.error(str(e))
         return
     if not saved:
-        st.info("아직 종목이 없어요. 위의 '➕ 추가 · 고치기 · 배당'를 눌러 넣어 주세요.")
+        st.info("아직 종목이 없어요. 위의 '추가 · 고치기 · 배당'를 눌러 넣어 주세요.")
         return
     items, prices, fx, lost = grown_us(saved)
     if prices is None:
@@ -2240,7 +2242,7 @@ def show_us():
         if title:
             v, c = worth(rows) * fx, sum(x["cost"] for x in rows if x["p"]) * fx
             st.markdown("<div style='display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 10px;background:#94a3b822;border-radius:10px;padding:8px 10px;margin-top:6px'>"
-                        f"<b style='font-size:16px'>🏦 {html.escape(title)}</b>" + (f"<span style='font-size:15px;margin-left:auto'>{v:,.0f}원 <b style='color:{color(v - c)}'>{v - c:+,.0f}원"
+                        f"<b style='font-size:16px'>{html.escape(title)}</b>" + (f"<span style='font-size:15px;margin-left:auto'>{v:,.0f}원 <b style='color:{color(v - c)}'>{v - c:+,.0f}원"
                         + (f" ({(v / c - 1) * 100:+.1f}%)" if c else "") + "</b></span>" if len(groups) > 1 else "") + "</div>", unsafe_allow_html=True)
         else:
             both = {}
@@ -2259,7 +2261,7 @@ def show_us():
             paid_line = ""
             if x["divs"] or x["dbase"]:
                 last = max(x["divs"], default="")
-                paid_line = (f"<div style='flex-basis:100%;display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 10px;font-size:14px'><span><span style='opacity:.65'>누적 배당</span> <b style='color:#d9a441'>{div_net(x) * fx:,.0f}원</b>"
+                paid_line = (f"<div style='flex-basis:100%;display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 10px;font-size:14px'><span><span style='opacity:.65'>누적 배당</span> <b style='color:#b98a2f'>{div_net(x) * fx:,.0f}원</b>"
                              + (f" <span style='opacity:.65'>{len(x['divs'])}번</span>" if x["divs"] else "") + "</span>"
                              + (f"<span style='opacity:.65'>{int(last[4:6])}/{int(last[6:])} 주당 ${x['divs'][last][0]:.3f}</span>" if last else "") + "</div>")
             if x["p"]:
@@ -2276,18 +2278,18 @@ def show_us():
             opened = st.session_state.get("open_us") == mine
             with keyed(f"card_us_{mine}"):
                 st.markdown(f"<div style='display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 8px;padding:10px 2px'>"
-                            f"<div><div style='font-size:17px;font-weight:700'>{html.escape(main)} <span style='font-size:13px;opacity:.6;white-space:nowrap'>{'▲ 닫기' if opened else '📈 차트'}</span></div>"
+                            f"<div><div style='font-size:17px;font-weight:700'>{html.escape(main)} <span style='font-size:13px;opacity:.6;white-space:nowrap'>{'▲ 닫기' if opened else '차트 ›'}</span></div>"
                             f"<div style='font-size:13px;opacity:.6'>{html.escape(small)}</div>"
-                            f"<div style='font-size:13px;opacity:.7'>{info}</div><div style='font-size:13px;color:#f59e0b'>{html.escape(note)}</div></div>"
+                            f"<div style='font-size:13px;opacity:.7'>{info}</div><div style='font-size:13px;color:#b98a2f'>{html.escape(note)}</div></div>"
                             f"<div style='text-align:right;margin-left:auto'>{right}</div>{sums}{paid_line}</div>", unsafe_allow_html=True)
                 st.button(f"{main} 차트", key=f"pick_us_{mine}", on_click=pick_result, args=("us", mine))
             if opened:
                 with keyed(f"chart_us_{mine}"):
                     draw_chart({"name": main, "code": us_code(x), "avg": avg}, "us")
     log = sorted(((d, us_title(x)[0], x["broker"], a, q) for x in items for d, (a, q) in x["divs"].items()), reverse=True)
-    with st.expander("💵 배당금 내역"):
+    with st.expander("배당금 내역"):
         if not log:
-            st.caption("아직 더해진 배당이 없어요. 배당락일이 지나면 저절로 나와요. 지난 배당은 '➕ 추가 · 고치기 · 배당'의 '배당'에서 기간을 고르면 더해져요.")
+            st.caption("아직 더해진 배당이 없어요. 배당락일이 지나면 저절로 나와요. 지난 배당은 '추가 · 고치기 · 배당'의 '배당'에서 기간을 고르면 더해져요.")
         months = {}
         for d, _, _, a, q in log:
             months[d[:6]] = months.get(d[:6], 0) + a * q * (1 - DIV_TAX)
@@ -2305,7 +2307,7 @@ def show_us():
 
 def us_tab():
     if len(MY_PASSWORD) < 6 or not GIST_TOKEN:
-        st.info("먼저 '내 종목'에서 비밀번호와 저장 공간을 연결해 주세요.")
+        st.info("먼저 '한국'에서 비밀번호와 저장 공간을 연결해 주세요.")
         return
     if login("us"):
         edit_us()
@@ -2313,15 +2315,15 @@ def us_tab():
 
 def copy_button():
     """전체 합계를 복사하는 버튼. 숫자는 아래 show_live가 화면에 숨겨 둔 글에서 읽어 늘 최신"""
-    components.html("""<style>body{margin:0}button{width:100%;height:44px;border-radius:12px;border:1px solid #94a3b877;background:#2463d1;color:#fff;font:600 15px sans-serif}button.ok{background:#1b7f55}</style>
-<button id="b">📋 자산노트에 넣을 숫자 복사</button><script>
-const b=document.getElementById('b'),say=(t,c)=>{b.textContent=t;b.className=c;setTimeout(()=>{b.textContent='📋 자산노트에 넣을 숫자 복사';b.className=''},4000)};
+    components.html("""<style>body{margin:0}button{width:100%;height:44px;border-radius:12px;border:1px solid #94a3b877;background:#c9a866;color:#17130a;font:600 15px sans-serif}button.ok{background:#1b7f55}</style>
+<button id="b">자산노트에 넣을 숫자 복사</button><script>
+const b=document.getElementById('b'),say=(t,c)=>{b.textContent=t;b.className=c;setTimeout(()=>{b.textContent='자산노트에 넣을 숫자 복사';b.className=''},4000)};
 b.onclick=async()=>{let t='';try{t=[...parent.document.querySelectorAll('.for-note')].map(e=>e.textContent.trim()).filter(Boolean).pop()||''}catch{}
  if(!t)return say('시세를 받는 중이에요. 잠시 뒤 다시 눌러 주세요','');
  const a=document.createElement('textarea');a.value=t;a.readOnly=true;a.style='position:fixed;top:0;opacity:0;font-size:16px';document.body.append(a);a.focus();a.select();a.setSelectionRange(0,t.length);
  let done=false;try{done=document.execCommand('copy')}catch{}a.remove();
  if(!done)try{await navigator.clipboard.writeText(t);done=true}catch{}
- say(done?'✅ 복사했어요. 자산노트에 붙여넣으세요':'복사하지 못했어요. 다시 눌러 주세요',done?'ok':'')};
+ say(done?'복사했어요. 자산노트에 붙여넣으세요':'복사하지 못했어요. 다시 눌러 주세요',done?'ok':'')};
 </script>""", height=46)
 
 def my_stocks_tab():
@@ -2348,7 +2350,7 @@ if not APP_KEY or not APP_SECRET:
 else:
     with keyed("home_link"):
         st.link_button("← 자산노트로 돌아가기", HOME_URL)
-    tab0, tab4, tab2, tab1, tab3 = st.tabs(["💼 내 종목", "🌎 미국", "📈 BB3+MACD", "🚀 급등", "💰 거래대금"])
+    tab0, tab4, tab2, tab1, tab3 = st.tabs(["한국", "미국", "BB3+MACD", "급등", "거래대금"])
     with tab0:
         my_stocks_tab()
     with tab4:
@@ -2359,11 +2361,3 @@ else:
         bb3_tab()
     with tab3:
         amount_tab()
-
-st.markdown("---")
-st.markdown("""
-<div style='text-align: center; color: #94a3b8; font-size: 11px;'>
-💚 KIS Dashboard Complete | 모바일 무료 버전<br>
-BB3 + MACD + 15% 급등 + 거래대금 통합 분석
-</div>
-""", unsafe_allow_html=True)

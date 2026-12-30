@@ -1,0 +1,18 @@
+# 자산노트와 같은 색. 휴대폰이나 PC의 밝은 화면, 어두운 화면 설정을 따라감
+[theme]
+showWidgetBorder = true
+baseRadius = "14px"
+
+[theme.dark]
+primaryColor = "#c9a866"
+backgroundColor = "#0c0e11"
+secondaryBackgroundColor = "#15181d"
+textColor = "#f3f1ec"
+borderColor = "#282d35"
+
+[theme.light]
+primaryColor = "#8a6a2c"
+backgroundColor = "#f2f2f0"
+secondaryBackgroundColor = "#ffffff"
+textColor = "#15171a"
+borderColor = "#dcdcd7"
