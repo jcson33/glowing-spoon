@@ -12,6 +12,7 @@ import hmac
 import json
 import os
 import re
+import sys
 import html
 import io
 import threading
@@ -1513,6 +1514,68 @@ def principal(rows, money):
     put, left = [money.get(a, [0, 0]) for a in accs], cash_left(rows, money)
     return sum(v[0] for v in put), sum(v[1] for v in put), sum(max(left[a] or 0, 0) for a in accs), sum(not v[0] for v in put)
 
+# 자산노트로 보내기: 합계 네 개만 오빠 구글 드라이브의 '자산노트 주식합계' 시트에 적음 (종목이나 계좌는 보내지 않음)
+NOTE_URL = str(st.secrets.get("NOTE_URL", "")).strip()
+if re.fullmatch(r"AKfy[\w-]{40,}", NOTE_URL):  # 배포 ID만 넣은 경우
+    NOTE_URL = f"https://script.google.com/macros/s/{NOTE_URL}/exec"
+
+@st.cache_resource
+def note_box():
+    return {"key": "", "sent": 0.0, "tried": 0.0, "at": "", "err": "", "lock": threading.Lock()}
+
+def note_text(rows, money, got):
+    """자산노트에 넣을 전체 합계 글. 시세를 다 받지 못했으면 빈 글"""
+    ok, cost, value, _ = totals(rows)
+    if len(ok) < len(rows):
+        return ""
+    base, extra, _, _ = principal(rows, money)
+    return (f"자산노트 주식 / 투자금액 {f'{base + extra:,.0f}' if base + extra else '미입력'} / 총매입 {cost:,.0f} / 총평가 {value:,.0f}"
+            f" / 총손익 {value - cost:+,.0f} / {dt.fromtimestamp(got, KST):%Y-%m-%d %H:%M}")
+
+def send_note(text):
+    """숫자가 바뀌면 1분에 한 번까지, 그대로면 10분에 한 번 보냄. 화면은 기다리지 않음"""
+    box, now = note_box(), time.time()
+    if not NOTE_URL or not text:
+        return
+    key = text.rsplit(" / ", 1)[0]
+    with box["lock"]:
+        if now - box["tried"] < 60 or (key == box["key"] and now - box["sent"] < 600):
+            return
+        box["tried"] = now
+    def work():
+        try:
+            if not re.match(r"https://script\.google\.com/macros/.+/exec$", NOTE_URL):
+                raise ValueError("NOTE_URL은 https://script.google.com 으로 시작하고 /exec 로 끝나야 해요.")
+            res = requests.post(NOTE_URL, data=text.encode(), headers={"Content-Type": "text/plain; charset=utf-8"}, timeout=30)
+            if res.text.strip() != "ok":
+                raise ValueError("구글 쪽에서 받지 못했어요. 배포할 때 액세스 권한을 '모든 사용자'로 골랐는지 봐 주세요.")
+            box.update(key=key, sent=time.time(), at=f"{dt.now(KST):%H:%M}", err="")
+        except ValueError as e:
+            box["err"] = str(e)
+        except Exception:
+            box["err"] = "구글에 연결하지 못했어요. 1분 뒤 다시 보내요."
+    threading.Thread(target=work, daemon=True).start()
+
+@st.cache_resource
+def keep_note(url):
+    """화면을 닫아도 앱이 깨어 있는 동안 장중 3분마다 보냄"""
+    me = sys._note_run = object()  # 코드를 새로 올리면 옛날 것은 멈춤
+    def work():
+        while getattr(sys, "_note_run", None) is me:
+            time.sleep(180)
+            try:
+                if market_open() and getattr(sys, "_note_run", None) is me:
+                    rows = [dict(r) for r in load_rows()[0]]
+                    prices = live_prices(tuple(sorted({r["code"] for r in rows if r["code"]}))) or {}
+                    for r in rows:
+                        r["p"] = prices.get(r["code"], (None, 0))[0]
+                    if rows and prices:
+                        send_note(note_text(rows, load_money(), max(t for _, t in prices.values())))
+            except Exception:
+                pass
+    threading.Thread(target=work, daemon=True).start()
+    return True
+
 def fold_sum():
     st.session_state["sum_fold"] = not st.session_state.get("sum_fold", False)
 
@@ -1545,10 +1608,8 @@ def show_live():
         r["broker"], r["account"] = split_acc(r["acc"])
         r["broker"] = r["broker"] or "증권사 미기재"
     # 자산노트에 붙여넣을 전체 합계. 시세를 다 받았을 때만 (고른 증권사와 상관없이 전체)
-    ok, cost, value, _ = totals(rows)
-    base, extra, _, _ = principal(rows, money)
-    text = "" if len(ok) < len(rows) else (f"자산노트 주식 / 투자금액 {f'{base + extra:,.0f}' if base + extra else '미입력'} / 총매입 {cost:,.0f} / 총평가 {value:,.0f}"
-                                           f" / 총손익 {value - cost:+,.0f} / {dt.fromtimestamp(got, KST):%Y-%m-%d %H:%M}")
+    text = note_text(rows, money, got)
+    send_note(text)
     st.markdown(f"<span class='for-note' style='display:none'>{text}</span>", unsafe_allow_html=True)
     # 증권사 고르기, 한 증권사에 계좌가 여럿이면 계좌도 고르기
     by, brokers = "broker", sorted({r["broker"] for r in rows})
@@ -1650,7 +1711,10 @@ def show_live():
                 draw_chart(r)
     miss = len(rows) - len(ok)
     st.caption(f"{dt.fromtimestamp(got, KST):%m월 %d일 %H:%M:%S} 기준, " + ("5초마다 새로 고침" if market_open() else "장이 닫혀 1분마다 새로 고침")
-               + (f", 시세가 없는 {miss}종목은 합계에서 뺐어요" if miss else "") + ". 수수료와 세금은 빼지 않은 금액이에요.")
+               + (f", 시세가 없는 {miss}종목은 합계에서 뺐어요" if miss else "") + ". 수수료와 세금은 빼지 않은 금액이에요."
+               + (f" 자산노트로 {note_box()['at']}에 보냈어요." if NOTE_URL and note_box()["at"] else ""))
+    if NOTE_URL and note_box()["err"]:
+        st.warning("자산노트로 보내지 못했어요. " + note_box()["err"])
 
 @st.cache_resource
 def fail_box():
@@ -2268,7 +2332,10 @@ def my_stocks_tab():
     if not login("my"):
         return
     edit_stocks()
-    copy_button()
+    if NOTE_URL:
+        keep_note(NOTE_URL)
+    if not note_box()["sent"] or note_box()["err"]:  # 저절로 보내지고 있으면 복사 버튼은 필요 없음
+        copy_button()
     show_live()
     change_password()
 
