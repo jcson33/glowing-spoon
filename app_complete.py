@@ -279,6 +279,19 @@ class KISClient:
                 out[x["xymd"]] = (close + start) / 2 if start > 0 else close
         return [{"date": d, "price": out[d]} for d in sorted(out)]
 
+    def get_us_chart(self, code):
+        """미국 종목 일봉 최근 100일 (주식 병합·분할 반영). 오래된 날부터"""
+        _, exch, sym = code.split(":", 2)
+        rows = self._overseas("/uapi/overseas-price/v1/quotations/dailyprice", "HHDFS76240000",
+                              {"AUTH": "", "EXCD": exch, "SYMB": sym, "GUBN": "0", "BYMD": "", "MODP": "1"}).get("output2") or []
+        out = {}
+        for x in rows:
+            o, h, l, c = (num(x.get(k)) for k in ("open", "high", "low", "clos"))
+            if x.get("xymd") and c > 0:
+                o = o or c
+                out[x["xymd"]] = {"date": x["xymd"], "open": o, "close": c, "high": max(h, o, c), "low": min(l or c, o, c), "vol": num(x.get("tvol"))}
+        return [out[d] for d in sorted(out)]
+
     def get_us_dividends(self, sym, start):
         """한국투자증권 권리 조회로 본 배당 {기준일: 주당 달러}. start는 YYYYMMDD"""
         rows = self._overseas("/uapi/overseas-price/v1/quotations/period-rights", "CTRGT011R",
@@ -1261,7 +1274,7 @@ def box(label, value, sub="", v=0):
 def chart_data(code):
     """일봉과 지표. 1분에 한 번만 다시 받음"""
     client = get_kis_client()
-    rows = client.get_daily_chart(code) if client.authenticate() else None
+    rows = (client.get_us_chart if ":" in code else client.get_daily_chart)(code) if client.authenticate() else None
     if not rows or len(rows) < 2:
         return None, None
     df = pd.DataFrame(rows)
@@ -1280,16 +1293,19 @@ def draw_chart(row, where="my"):
         st.info("차트를 불러오지 못했어요. 잠시 뒤 종목을 다시 눌러 주세요.")
         return
     red, blue = "#e5383b", "#2f7bf6"
+    usd = ":" in row["code"]  # 미국 종목은 달러로
+    num_fmt = ",.2f" if usd else ",.0f"
+    money = lambda v: f"${v:,.2f}" if usd else f"{v:,.0f}원"
     n = len(df)
     ticks = [d for i, d in enumerate(df["date"]) if (n - 1 - i) % 12 == 0]
     def x(labels):
         return alt.X("date:O", axis=alt.Axis(values=ticks, labels=labels, ticks=labels, title=None, labelAngle=0,
                      labelExpr="slice(datum.value,4,6)+'/'+slice(datum.value,6,8)", grid=False))
-    def y(field, fmt=",.0f", zero=False, count=5):
+    def y(field, fmt=num_fmt, zero=False, count=5):
         return alt.Y(field, title=None, scale=alt.Scale(zero=zero),
                      axis=alt.Axis(format=fmt, tickCount=count, minExtent=54, maxExtent=54, gridOpacity=.25))
     candle = alt.condition("datum.up", alt.value(red), alt.value(blue))
-    tip = [alt.Tooltip("day:N", title="날짜")] + [alt.Tooltip(f"{k}:Q", title=t, format=",.0f") for k, t in
+    tip = [alt.Tooltip("day:N", title="날짜")] + [alt.Tooltip(f"{k}:Q", title=t, format=num_fmt) for k, t in
            (("open", "시가"), ("high", "고가"), ("low", "저가"), ("close", "종가"), ("lower", "BB3 하단"))]
     base = alt.Chart(df)
     def line(field, c, w=1.4, dash=None):
@@ -1314,14 +1330,14 @@ def draw_chart(row, where="my"):
     if sig is None or df["signal"].isna().all():
         st.caption(f"상장한 지 얼마 안 돼 가격이 {n}일 치뿐이에요. BB3와 MACD는 30일이 넘어야 계산돼서 캔들과 거래량만 보여요.")
         return
-    macd_y = lambda f: y(f, ",.0f", True, 3)
+    macd_y = lambda f: y(f, num_fmt, True, 3)
     st.altair_chart(alt.layer(
         base.mark_bar(size=4, opacity=.5).encode(x=x(True), y=macd_y("hist:Q"), color=alt.condition("datum.hist >= 0", alt.value(red), alt.value(blue))),
         base.mark_line(color="#f59e0b", strokeWidth=1.6).encode(x=x(True), y=macd_y("macd:Q")),
         base.mark_line(color="#94a3b8", strokeWidth=1.4).encode(x=x(True), y=macd_y("signal:Q"))).properties(height=110, width="container"), key=f"m_{k}")
     last = df.iloc[-1]
-    st.caption(f"BB3 하단 {last['lower']:,.0f}원 ({'최근 5일 안에 닿음' if sig['bb3_touch'] else '닿지 않음'}), "
-               f"5일선 {last['ma5']:,.0f}원 ({'위' if last['close'] >= last['ma5'] else '아래'}), MACD {sig['macd_state']}. "
+    st.caption(f"BB3 하단 {money(last['lower'])} ({'최근 5일 안에 닿음' if sig['bb3_touch'] else '닿지 않음'}), "
+               f"5일선 {money(last['ma5'])} ({'위' if last['close'] >= last['ma5'] else '아래'}), MACD {sig['macd_state']}. "
                "위부터 가격, 거래량, MACD(주황)와 시그널(회색)이에요. 1분마다 바뀌어요.")
 
 def pick_result(where, code):
@@ -2191,10 +2207,19 @@ def show_us():
                         f"<span><span style='opacity:.65'>총 평가</span> <b>{v:,.0f}원</b></span></div>")
             else:
                 right, sums = "<div style='color:#94a3b8'>시세를 못 받았어요</div>", ""
-            st.markdown(f"<div style='display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 8px;padding:8px 2px;border-bottom:1px solid #94a3b855'>"
-                        f"<div><div style='font-size:17px;font-weight:700'>{html.escape(us_title(x)[0])} <span style='font-size:13px;font-weight:400;opacity:.6'>{html.escape(us_title(x)[1])}</span></div>"
-                        f"<div style='font-size:13px;opacity:.7'>{info}</div><div style='font-size:13px;color:#f59e0b'>{html.escape(note)}</div></div>"
-                        f"<div style='text-align:right;margin-left:auto'>{right}</div>{sums}{paid_line}</div>", unsafe_allow_html=True)
+            main, small = us_title(x)
+            mine = x["sym"] + "_" + ("all" if merge else x["acc"])  # 같은 종목이 여러 계좌에 있어도 누른 것만 펼침
+            opened = st.session_state.get("open_us") == mine
+            with keyed(f"card_us_{mine}"):
+                st.markdown(f"<div style='display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 8px;padding:10px 2px'>"
+                            f"<div><div style='font-size:17px;font-weight:700'>{html.escape(main)} <span style='font-size:13px;opacity:.6;white-space:nowrap'>{'▲ 닫기' if opened else '📈 차트'}</span></div>"
+                            f"<div style='font-size:13px;opacity:.6'>{html.escape(small)}</div>"
+                            f"<div style='font-size:13px;opacity:.7'>{info}</div><div style='font-size:13px;color:#f59e0b'>{html.escape(note)}</div></div>"
+                            f"<div style='text-align:right;margin-left:auto'>{right}</div>{sums}{paid_line}</div>", unsafe_allow_html=True)
+                st.button(f"{main} 차트", key=f"pick_us_{mine}", on_click=pick_result, args=("us", mine))
+            if opened:
+                with keyed(f"chart_us_{mine}"):
+                    draw_chart({"name": main, "code": us_code(x), "avg": avg}, "us")
     log = sorted(((d, us_title(x)[0], x["broker"], a, q) for x in items for d, (a, q) in x["divs"].items()), reverse=True)
     with st.expander("💵 배당금 내역"):
         if not log:
