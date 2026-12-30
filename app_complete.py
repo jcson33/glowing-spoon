@@ -282,10 +282,38 @@ class KISClient:
         return sorted(found.values(), key=lambda x: -x["pct" if kind == "gain" else "amount"])
 
     def hot_codes(self):
-        """한국투자증권 HTS에서 지금 많이 조회하는 20종목 코드 (1위부터)"""
-        data = self._overseas("/uapi/domestic-stock/v1/ranking/hts-top-view", "HHMCM000100C0", {})
-        rows = data.get("output1") or data.get("output") or []
-        return list(dict.fromkeys(x["mksc_shrn_iscd"].strip() for x in rows if x.get("mksc_shrn_iscd")))[:20]
+        """한국투자증권 HTS에서 지금 많이 조회하는 20종목: (코드 목록, 못 받은 까닭)"""
+        headers = {"content-type": "application/json; charset=utf-8", "authorization": f"Bearer {self.token}", "appkey": self.cfg["APP_KEY"],
+                   "appsecret": self.cfg["APP_SECRET"], "tr_id": "HHMCM000100C0", "tr_cont": "", "custtype": "P"}
+        why = ""
+        def dig(x):  # 답의 모양이 목록이든 하나씩이든 종목코드만 골라냄
+            if isinstance(x, list):
+                return [c for y in x for c in dig(y)]
+            if isinstance(x, dict):
+                return [c for k, v in x.items() for c in ([str(v).strip()] if "iscd" in k.lower() and isinstance(v, (str, int)) else dig(v))]
+            return []
+        for _ in range(3):
+            try:
+                res = requests.get(self.cfg["BASE_URL"] + "/uapi/domestic-stock/v1/ranking/hts-top-view", headers=headers, timeout=10)
+                data = res.json()
+            except (requests.RequestException, ValueError) as e:
+                why = f"연결 문제 ({type(e).__name__})"
+                time.sleep(0.5)
+                continue
+            codes = [c[-6:] for c in dig({k: v for k, v in data.items() if k.startswith("output")}) if re.fullmatch(r"[A-Z]?[0-9A-Z]{6}", c)]
+            if codes:
+                return list(dict.fromkeys(codes))[:20], ""
+            shape = ", ".join(f"{k} {type(v).__name__} {len(v)}" for k, v in data.items() if isinstance(v, (list, dict)))
+            why = " ".join(str(x) for x in (res.status_code, data.get("rt_cd"), data.get("msg_cd"), str(data.get("msg1") or "").strip(), shape) if x not in (None, ""))
+            time.sleep(0.6)
+        return [], why
+
+    def top_amount(self):
+        """지금 거래대금이 많은 20종목 (조회 한 번)"""
+        rows, _ = self._rank("/uapi/domestic-stock/v1/quotations/volume-rank", "FHPST01710000", {
+            "FID_COND_MRKT_DIV_CODE": "J", "FID_COND_SCR_DIV_CODE": "20171", "FID_INPUT_ISCD": "0000", "FID_DIV_CLS_CODE": "0", "FID_BLNG_CLS_CODE": "3",
+            "FID_TRGT_CLS_CODE": "111111111", "FID_TRGT_EXLS_CLS_CODE": "0000001101", "FID_INPUT_PRICE_1": "", "FID_INPUT_PRICE_2": "", "FID_VOL_CNT": "", "FID_INPUT_DATE_1": ""})
+        return [(x["code"], x["name"]) for x in rows[:20]]
 
     def get_us_price(self, code):
         """미국 종목 현재가와 환율. code는 US:NAS:NVDA"""
@@ -1745,14 +1773,20 @@ def amount_tab(us=False):
 
 @st.cache_data(ttl=30, show_spinner="많이 보는 종목을 확인하는 중...")
 def hot_list(us):
-    """[(코드, 이름)] 1위부터. 받지 못하면 오류를 내서 기억하지 않음"""
+    """([(코드, 이름)] 1위부터, 조회 순위를 못 받은 까닭). 하나도 없으면 오류를 내서 기억하지 않음"""
     client = get_kis_client()
     if not us:
-        codes = client.hot_codes() if client.authenticate() else []
-        if not codes:
-            raise ValueError("no data")
-        names = {v: k for k, v in load_codes().items()}
-        return [(c, names.get(c, c)) for c in codes]
+        codes, why = client.hot_codes() if client.authenticate() else ([], "인증 실패")
+        if codes:
+            try:
+                names = {v: k for k, v in load_codes().items()}
+            except Exception:
+                names = {}
+            return [(c, names.get(c, c)) for c in codes], ""
+        top = client.top_amount()  # 조회 순위 대신 거래대금 순위
+        if not top:
+            raise ValueError(why)
+        return top, why
     data = requests.get("https://query1.finance.yahoo.com/v1/finance/trending/US?count=50", timeout=8, headers={"User-Agent": "Mozilla/5.0"}).json()
     known, out = load_us_codes(), []
     for x in data["finance"]["result"][0]["quotes"]:
@@ -1762,22 +1796,24 @@ def hot_list(us):
     out = list(dict.fromkeys(out))
     if not out:
         raise ValueError("no data")
-    return out[:20]
+    return out[:20], ""
 
 @st.fragment(run_every=15)
 def hot_tab(us=False):
     where = "uhot" if us else "hot"
     try:
-        top = hot_list(us)
-    except Exception:
-        st.warning("지금은 순위를 받지 못했어요. 잠시 뒤 저절로 다시 해요.")
+        top, why = hot_list(us)
+    except Exception as e:
+        st.warning(f"지금은 순위를 받지 못했어요. 잠시 뒤 저절로 다시 해요. ({str(e)[:200] or type(e).__name__})")
         return
+    if why:
+        st.warning(f"조회 순위를 받지 못해서, 지금 거래대금이 많은 종목을 대신 보여드려요. (까닭: {why[:200]})")
     prices = live_prices(tuple(sorted(c for c, _ in top)), where) or {}
     rows = []
     for i, (code, name) in enumerate(top, 1):
         p = prices.get(code, (None, 0))[0]
         rows.append({"code": code, "name": f"{i}. {name}", "price": p["price"] if p else 0, "pct": p["pct"] if p else 0, "sub": code.split(":")[-1] if p else "시세를 못 받았어요"})
-    st.caption(f"{'야후 파이낸스에서 지금 많이 찾는 미국 종목' if us else '한국투자증권에서 지금 많이 조회하는 종목'} 1~{len(rows)}위예요. {dt.now(KST):%H:%M:%S}, 저절로 새로 고쳐요.")
+    st.caption(f"{'야후 파이낸스에서 지금 많이 찾는 미국 종목' if us else '한국투자증권에서 지금 거래대금이 많은 종목' if why else '한국투자증권에서 지금 많이 조회하는 종목'} 1~{len(rows)}위예요. {dt.now(KST):%H:%M:%S}, 저절로 새로 고쳐요.")
     result_cards(where, rows)
 
 def pick_acc(rows, acc=""):
