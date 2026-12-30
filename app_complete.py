@@ -1501,13 +1501,14 @@ button.on{color:var(--g);border-color:var(--g)}#t{height:36px;line-height:18px;c
 <script>
 const KEY='__KEY__',AVG=__AVG__,DEC=__DEC__,L=window.LightweightCharts,$=i=>document.getElementById(i),P=parent.document,RED='#e5383b',BLUE='#2f7bf6';
 const fmt=v=>v.toLocaleString('ko-KR',{minimumFractionDigits:DEC,maximumFractionDigits:DEC}),iso=d=>`20${d.slice(0,2)}-${d.slice(2,4)}-${d.slice(4,6)}`;
-let unit='d',raw=[],mins=[],bars=[],by={},seen='',chart,S={},range=60,dark=null,old=0;
+let cuts=[],unit='d',raw=[],mins=[],bars=[],by={},seen='',chart,S={},range=60,dark=null,old=0;
 const read=c=>{const e=[...P.querySelectorAll('.'+c+KEY)].pop();return e?e.textContent.trim():''};
 const parse=t=>t.split(';').filter(Boolean).map(x=>{const [d,o,h,l,c,v]=x.split(',');return {time:d.length>6?Date.UTC(2000+ +d.slice(0,2),d.slice(2,4)-1,+d.slice(4,6),+d.slice(6,8),+d.slice(8,10))/1000:iso(d),open:+o,high:+h,low:+l,close:+c,v:+v}});
 const group=()=>{if(unit==='n')return mins;if(unit==='d')return raw;const out=[];let k='';for(const b of raw){const d=new Date(b.time+'T00:00:00Z'),q=unit==='m'?b.time.slice(0,7):Math.floor((d/864e5+3)/7)+'';
   if(q!==k){k=q;out.push({...b})}else{const a=out[out.length-1];a.high=Math.max(a.high,b.high);a.low=Math.min(a.low,b.low);a.close=b.close;a.v+=b.v}}return out};
 const ema=(a,n)=>{const k=2/(n+1);let p=a[0];return a.map((x,i)=>p=i?x*k+p*(1-k):x)};
 function calc(){bars=group();by={};const c=bars.map(b=>b.close),e1=ema(c,12),e2=ema(c,26),m=c.map((_,i)=>e1[i]-e2[i]),g=ema(m,9);
+  cuts=bars.filter((b,i)=>i&&(unit==='n'?b.time-bars[i-1].time>7200:unit==='d'?b.time.slice(0,7)!==bars[i-1].time.slice(0,7):b.time.slice(0,4)!==bars[i-1].time.slice(0,4))).map(b=>b.time);
   bars.forEach((b,i)=>{const w=c.slice(Math.max(0,i-19),i+1);if(i>=19){const a=w.reduce((x,y)=>x+y)/20,s=Math.sqrt(w.reduce((x,y)=>x+(y-a)**2,0)/20);b.mid=a;b.up=a+3*s;b.lo=a-3*s}if(i>=4)b.m5=w.slice(-5).reduce((x,y)=>x+y)/5;if(i>=33){b.macd=m[i];b.sig=g[i]}by[b.time]=b})}
 const when=t=>{if(typeof t!=='number')return t.replaceAll('-','.');const d=new Date(t*1000).toISOString();return d.slice(2,10).replaceAll('-','.')+' '+d.slice(11,16)};
 const RN={n:[[130,'1일'],[390,'3일'],[0,'전체']],d:[[60,'3달'],[250,'1년'],[750,'3년'],[0,'전체']]};
@@ -1534,7 +1535,10 @@ else{chart=L.createChart($('c'),{autoSize:true,layout:{fontSize:11,attributionLo
   if(AVG)S.k.createPriceLine({price:AVG,color:'#a855f7',lineWidth:2,lineStyle:2,axisLabelVisible:true,title:'내 평균'});
   S.v=chart.addSeries(L.HistogramSeries,{...q,priceFormat:{type:'custom',minMove:1,formatter:v=>v>=1e8?(v/1e8).toFixed(1)+'억':v>=1e4?Math.round(v/1e4).toLocaleString()+'만':Math.round(v)+''}},1);
   S.h=chart.addSeries(L.HistogramSeries,q,2);S.macd=ln('#f59e0b',2,2);S.sig=ln('#94a3b8',1,2);
-  chart.panes().forEach((p,i)=>p.setStretchFactor([5,1.2,1.8][i]));
+  // 날(일봉은 달, 주봉과 월봉은 해)이 바뀌는 곳에 세로선. 너무 촘촘해지면 건너뜀
+  const split={paneViews:()=>[{zOrder:()=>'bottom',renderer:()=>({draw:t=>t.useBitmapCoordinateSpace(z=>{const g=z.context,ts=chart.timeScale(),half=ts.options().barSpacing/2;let last=-99;g.save();g.strokeStyle=dark?'#4a525e':'#b9bcc2';g.lineWidth=Math.max(1,Math.floor(z.horizontalPixelRatio));
+    for(const c of cuts){const x=ts.timeToCoordinate(c);if(x===null||x-half-last<26)continue;last=x-half;if(last<0)continue;const p=Math.round(last*z.horizontalPixelRatio)+.5;g.beginPath();g.moveTo(p,0);g.lineTo(p,z.bitmapSize.height);g.stroke()}g.restore()})})}]};
+  chart.panes().forEach((p,i)=>{p.setStretchFactor([5,1.2,1.8][i]);p.attachPrimitive(split)});
   chart.subscribeCrosshairMove(e=>legend(e.time&&by[typeof e.time==='object'?`${e.time.year}-${String(e.time.month).padStart(2,0)}-${String(e.time.day).padStart(2,0)}`:e.time]));
   $('u').onclick=e=>{const b=e.target.dataset.u;if(b&&b!==unit){const o=unit;unit=b;if(b==='n')range=130;else if(o==='n')range=b==='d'?60:750;else if(b!=='d'&&(range===60||range<0))range=750;else if(range<0)range=60;chart.applyOptions({timeScale:{timeVisible:b==='n'}});calc();draw();show();mark()}};
   $('r').onclick=e=>{if(e.target.dataset.r){range=+e.target.dataset.r;show();mark()}};
