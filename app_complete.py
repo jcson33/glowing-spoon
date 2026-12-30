@@ -2361,3 +2361,11 @@ else:
         bb3_tab()
     with tab3:
         amount_tab()
+
+st.markdown("---")
+st.markdown("""
+<div style='text-align: center; color: #94a3b8; font-size: 11px;'>
+💚 KIS Dashboard Complete | 모바일 무료 버전<br>
+BB3 + MACD + 15% 급등 + 거래대금 통합 분석
+</div>
+""", unsafe_allow_html=True)
