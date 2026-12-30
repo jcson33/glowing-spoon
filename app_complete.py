@@ -2064,7 +2064,7 @@ def edit_us():
                 unit = c2.selectbox("단위", list(US_UNITS), index=list(US_UNITS.values()).index(x["kind"]))
                 on = st.toggle("모으는 중 (끄면 잠시 쉬기)", value=x["on"])
                 c3, c4 = st.columns(2)
-                qty = c3.number_input("수량 (주)", min_value=0.0, value=round(x["qty"], 6), step=0.000001, format="%.6f")
+                qty = c3.number_input("수량 (주)", min_value=0.0, value=round(float(x["qty"]), 6), step=0.000001, format="%.6f")
                 avg = c4.number_input("평균 매수가", min_value=0.0, value=avg0, step=0.01, format="%.4f")
                 broker, account = pick_acc(items + kr, x["acc"])
                 c5, c6 = st.columns(2)
