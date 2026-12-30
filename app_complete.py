@@ -315,11 +315,11 @@ class KISClient:
                 out[date[2:] + x["stck_cntg_hour"][:4]] = (o or c, h or c, l or c, c, num(x.get("cntg_vol")))
         return out
 
-    def get_us_minutes(self, code, before=""):
-        """미국 3분봉 최대 120개 {한국 시각 YYMMDDHHMM: (시, 고, 저, 종, 거래량)}와 다음에 이어 받을 뉴욕 시각. 받지 못하면 None"""
+    def get_us_minutes(self, code, before="", size=3):
+        """미국 size분봉 최대 120개 {한국 시각 YYMMDDHHMM: (시, 고, 저, 종, 거래량)}와 다음에 이어 받을 뉴욕 시각. 받지 못하면 None"""
         _, exch, sym = code.split(":", 2)
         data = self._overseas("/uapi/overseas-price/v1/quotations/inquire-time-itemchartprice", "HHDFS76950200",
-                              {"AUTH": "", "EXCD": exch, "SYMB": sym, "NMIN": "3", "PINC": "1", "NEXT": "1" if before else "", "NREC": "120", "FILL": "", "KEYB": before})
+                              {"AUTH": "", "EXCD": exch, "SYMB": sym, "NMIN": str(size), "PINC": "1", "NEXT": "1" if before else "", "NREC": "120", "FILL": "", "KEYB": before})
         if not data:
             return None
         out, first = {}, ""
@@ -330,7 +330,7 @@ class KISClient:
                 at = x["xymd"] + x["xhms"].zfill(6)
                 first = min(first or at, at)
         if first:
-            first = (datetime.datetime.strptime(first, "%Y%m%d%H%M%S") - datetime.timedelta(minutes=3)).strftime("%Y%m%d%H%M%S")
+            first = (datetime.datetime.strptime(first, "%Y%m%d%H%M%S") - datetime.timedelta(minutes=size)).strftime("%Y%m%d%H%M%S")
         return out, first
 
     def get_us_dividends(self, sym, start):
@@ -1407,8 +1407,19 @@ def kr_day(client, code, date):
         hour = (datetime.datetime.strptime(first, "%H%M") - datetime.timedelta(minutes=1)).strftime("%H%M%S")
     return out
 
+def pack(rows, size):
+    """분봉을 size분씩 묶어 차트가 읽을 글로"""
+    out = {}
+    for k in sorted(rows):
+        o, h, l, c, v = rows[k]
+        slot = f"{k[:8]}{int(k[8:]) // size * size:02d}"
+        a = out.get(slot)
+        out[slot] = [a[0], max(a[1], h), min(a[2], l), c, a[4] + v] if a else [o, h, l, c, v]
+    n = lambda v: f"{v:.4f}".rstrip("0").rstrip(".")
+    return ";".join(",".join([k] + [n(x) for x in v[:4]] + [f"{v[4]:.0f}"]) for k, v in out.items())
+
 def minute_text(code, dates):
-    """최근 5거래일 3분봉을 뒤에서 받아 둠. 그 뒤로는 1분마다 새 것만 더함"""
+    """(최근 5거래일 3분봉, 최근 20거래일 15분봉). 뒤에서 받아 두고, 그 뒤로는 1분마다 새 것만 더함"""
     box, now, client = minute_box(), time.time(), get_kis_client()
     rows = box["data"].get(code, {})
     with box["lock"]:
@@ -1423,18 +1434,19 @@ def minute_text(code, dates):
                     return
                 have = dict(box["data"].get(code, {}))
                 if ":" in code:
-                    before, pages = "", 1 if have else 6
-                    for _ in range(pages):
-                        got = client.get_us_minutes(code, before)
-                        time.sleep(0.1)
-                        if not got or not got[0]:
-                            break
-                        have.update(got[0])
-                        before = got[1]
-                        box["data"][code] = dict(have)
+                    for size, slot, pages in ((3, code, 6), (15, code + "|15", 5)):
+                        have, before = dict(box["data"].get(slot, {})), ""
+                        for _ in range(1 if have else pages):
+                            got = client.get_us_minutes(code, before, size)
+                            time.sleep(0.1)
+                            if not got or not got[0]:
+                                break
+                            have.update(got[0])
+                            before = got[1]
+                            box["data"][slot] = dict(have)
                 else:
                     full, today = box["full"].setdefault(code, set()), dt.now(KST).strftime("%Y%m%d")
-                    for date in sorted(dates[-5:], reverse=True):  # 최근 날부터 보이게
+                    for date in sorted(dates[-20:], reverse=True):  # 최근 날부터 보이게
                         if date in full:
                             if date != today:
                                 continue
@@ -1452,21 +1464,18 @@ def minute_text(code, dates):
             finally:
                 box["busy"].discard(code)
         threading.Thread(target=work, daemon=True).start()
-    out = {}
-    for k in sorted(rows):  # 1분봉을 3분씩 묶음
-        o, h, l, c, v = rows[k]
-        slot = f"{k[:8]}{int(k[8:]) // 3 * 3:02d}"
-        a = out.get(slot)
-        out[slot] = [a[0], max(a[1], h), min(a[2], l), c, a[4] + v] if a else [o, h, l, c, v]
-    n = lambda v: f"{v:.4f}".rstrip("0").rstrip(".")
-    return ";".join(",".join([k] + [n(x) for x in v[:4]] + [f"{v[4]:.0f}"]) for k, v in out.items())
+    if ":" in code:
+        return pack(rows, 3), pack(box["data"].get(code + "|15", {}), 15)
+    days = sorted({k[:6] for k in rows})
+    return pack({k: v for k, v in rows.items() if k[:6] >= days[-5:][0]} if days else {}, 3), pack(rows, 15)
 
 @st.fragment(run_every=5)
 def chart_feed(code, key):
     """차트가 읽어 갈 숫자를 화면에 숨겨 둠. 차트 창은 그대로라 늘려 본 상태가 유지됨"""
     df, _ = chart_data(code)
     if df is not None:
-        st.markdown(f"<span class='ch{key}' style='display:none'>{past_days(code)}</span><span class='cm{key}' style='display:none'>{minute_text(code, df['date'].tolist())}</span><span class='cn{key}' style='display:none'>{day_text(df.to_dict('records'))}</span>", unsafe_allow_html=True)
+        mins, quarter = minute_text(code, df['date'].tolist())
+        st.markdown(f"<span class='ch{key}' style='display:none'>{past_days(code)}</span><span class='cm{key}' style='display:none'>{mins}</span><span class='cq{key}' style='display:none'>{quarter}</span><span class='cn{key}' style='display:none'>{day_text(df.to_dict('records'))}</span>", unsafe_allow_html=True)
 
 def draw_chart(row, where="my"):
     df, sig = chart_data(row["code"])
@@ -1479,41 +1488,41 @@ def draw_chart(row, where="my"):
     avg = round(float(row.get("avg") or 0), 4 if usd else 0)
     st.markdown("<div style='font-size:13px;padding:4px 0 8px'><span style='color:#1fa971'>━ BB3 하단</span> <span style='color:#f59e0b'>━ 5일선</span>"
                 " <span style='color:#94a3b8'>━ 20일선</span>" + (" <span style='color:#a855f7'>┅ 내 평균</span>" if avg else "") + "</div>", unsafe_allow_html=True)
-    frame(CHART_PAGE.replace("__KEY__", key).replace("__AVG__", f"{avg:.4f}").replace("__DEC__", "2" if usd else "0"), 535)
+    frame(CHART_PAGE.replace("__KEY__", key).replace("__AVG__", f"{avg:.4f}").replace("__DEC__", "2" if usd else "0"), 575)
     chart_feed(row["code"], key)
-    tip = ("3분봉은 한국 시간이에요. " if usd else "") + "두 손가락으로 벌리면 커지고, 옆으로 밀면 예전 차트가 나와요. PC는 마우스 휠과 끌기로 돼요."
+    tip = ("분봉은 한국 시간이에요. " if usd else "") + "두 손가락으로 벌리면 커지고, 옆으로 밀면 예전 차트가 나와요. PC는 마우스 휠과 끌기로 돼요."
     if sig is None or df["signal"].isna().all():
         st.caption(f"상장한 지 얼마 안 돼 가격이 {len(df)}일 치뿐이라 BB3와 MACD는 아직 다 나오지 않아요. {tip}")
         return
     last = df.iloc[-1]
-    st.caption(f"BB3 하단 {money(last['lower'])} ({'최근 5일 안에 닿음' if sig['bb3_touch'] else '닿지 않음'}), "
+    st.caption(f"일봉 기준 BB3 하단 {money(last['lower'])} ({'최근 5일 안에 닿음' if sig['bb3_touch'] else '닿지 않음'}), "
                f"5일선 {money(last['ma5'])} ({'위' if last['close'] >= last['ma5'] else '아래'}), MACD {sig['macd_state']}. " + tip)
 
 CHART_PAGE = r"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <style>body{margin:0;font:13px "Source Sans","Noto Sans KR",sans-serif;-webkit-user-select:none;user-select:none}
-@media(max-width:380px){button{min-width:32px;padding:0 6px}}.b{display:flex;justify-content:space-between;gap:6px;height:34px}.b div{display:flex;gap:4px}
+@media(max-width:380px){button{min-width:32px;padding:0 6px}}.b{display:flex;justify-content:space-between;gap:6px;height:36px}.b div{display:flex;gap:4px}
 button{min-width:38px;height:32px;padding:0 9px;border-radius:9px;border:1px solid var(--l);background:none;color:var(--s);font:600 13px inherit;font-family:inherit;cursor:pointer}
 button.on{color:var(--g);border-color:var(--g)}#t{height:36px;line-height:18px;color:var(--s);font-size:12px;overflow:hidden}#t b{color:var(--i);font-weight:600}
 #c{height:460px;touch-action:pan-y}#m{color:var(--s);padding:20px 4px}</style>
-<div class="b"><div id="u"><button data-u="n">3분</button><button data-u="d">일</button><button data-u="w">주</button><button data-u="m">월</button></div><div id="r"></div></div>
+<div class="b"><div id="u"><button data-u="n">3분</button><button data-u="q">15분</button><button data-u="h">60분</button><button data-u="d">일</button><button data-u="w">주</button><button data-u="m">월</button></div></div><div class="b"><div id="r"></div></div>
 <div id="t"></div><div id="c"></div>
 <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.0.8/dist/lightweight-charts.standalone.production.js" integrity="sha384-8J8e9bGIwf7e9BLO5rwf4zJwNRKcypGnvuGzORD/t4TrFA1gWbl3Hsi/RvyWwBKl" crossorigin="anonymous"></script>
 <script>
 const KEY='__KEY__',AVG=__AVG__,DEC=__DEC__,L=window.LightweightCharts,$=i=>document.getElementById(i),P=parent.document,RED='#e5383b',BLUE='#2f7bf6';
 const fmt=v=>v.toLocaleString('ko-KR',{minimumFractionDigits:DEC,maximumFractionDigits:DEC}),iso=d=>`20${d.slice(0,2)}-${d.slice(2,4)}-${d.slice(4,6)}`;
-let cuts=[],unit='d',raw=[],mins=[],bars=[],by={},seen='',chart,S={},range=60,dark=null,old=0;
+let cuts=[],unit='d',raw=[],mins=[],quarter=[],bars=[],by={},seen='',chart,S={},range=60,dark=null,old=0;
 const read=c=>{const e=[...P.querySelectorAll('.'+c+KEY)].pop();return e?e.textContent.trim():''};
 const parse=t=>t.split(';').filter(Boolean).map(x=>{const [d,o,h,l,c,v]=x.split(',');return {time:d.length>6?Date.UTC(2000+ +d.slice(0,2),d.slice(2,4)-1,+d.slice(4,6),+d.slice(6,8),+d.slice(8,10))/1000:iso(d),open:+o,high:+h,low:+l,close:+c,v:+v}});
-const group=()=>{if(unit==='n')return mins;if(unit==='d')return raw;const out=[];let k='';for(const b of raw){const d=new Date(b.time+'T00:00:00Z'),q=unit==='m'?b.time.slice(0,7):Math.floor((d/864e5+3)/7)+'';
+const day=()=>'nqh'.includes(unit),group=()=>{if(unit==='n')return mins;if(unit==='q')return quarter;if(unit==='h'){const o=[];let k=-1;for(const b of quarter){const q=Math.floor(b.time/3600);if(q!==k){k=q;o.push({...b,time:q*3600})}else{const a=o[o.length-1];a.high=Math.max(a.high,b.high);a.low=Math.min(a.low,b.low);a.close=b.close;a.v+=b.v}}return o}if(unit==='d')return raw;const out=[];let k='';for(const b of raw){const d=new Date(b.time+'T00:00:00Z'),q=unit==='m'?b.time.slice(0,7):Math.floor((d/864e5+3)/7)+'';
   if(q!==k){k=q;out.push({...b})}else{const a=out[out.length-1];a.high=Math.max(a.high,b.high);a.low=Math.min(a.low,b.low);a.close=b.close;a.v+=b.v}}return out};
 const ema=(a,n)=>{const k=2/(n+1);let p=a[0];return a.map((x,i)=>p=i?x*k+p*(1-k):x)};
 function calc(){bars=group();by={};const c=bars.map(b=>b.close),e1=ema(c,12),e2=ema(c,26),m=c.map((_,i)=>e1[i]-e2[i]),g=ema(m,9);
-  cuts=bars.filter((b,i)=>i&&(unit==='n'?b.time-bars[i-1].time>7200:unit==='d'?b.time.slice(0,7)!==bars[i-1].time.slice(0,7):b.time.slice(0,4)!==bars[i-1].time.slice(0,4))).map(b=>b.time);
+  cuts=bars.filter((b,i)=>i&&(day()?b.time-bars[i-1].time>7200:unit==='d'?b.time.slice(0,7)!==bars[i-1].time.slice(0,7):b.time.slice(0,4)!==bars[i-1].time.slice(0,4))).map(b=>b.time);
   bars.forEach((b,i)=>{const w=c.slice(Math.max(0,i-19),i+1);if(i>=19){const a=w.reduce((x,y)=>x+y)/20,s=Math.sqrt(w.reduce((x,y)=>x+(y-a)**2,0)/20);b.mid=a;b.up=a+3*s;b.lo=a-3*s}if(i>=4)b.m5=w.slice(-5).reduce((x,y)=>x+y)/5;if(i>=33){b.macd=m[i];b.sig=g[i]}by[b.time]=b})}
 const when=t=>{if(typeof t!=='number')return t.replaceAll('-','.');const d=new Date(t*1000).toISOString();return d.slice(2,10).replaceAll('-','.')+' '+d.slice(11,16)};
-const RN={n:[[130,'1일'],[390,'3일'],[0,'전체']],d:[[60,'3달'],[250,'1년'],[750,'3년'],[0,'전체']]};
+const RN={n:[[130,'1일'],[390,'3일'],[0,'전체']],q:[[80,'3일'],[132,'5일'],[0,'전체']],h:[[36,'5일'],[72,'10일'],[0,'전체']],d:[[60,'3달'],[250,'1년'],[750,'3년'],[0,'전체']]};
 const pts=k=>bars.map(b=>b[k]==null?{time:b.time}:{time:b.time,value:b[k]});
-function legend(b){b=b||bars[bars.length-1];if(!b){$('t').textContent=unit==='n'?'3분봉을 불러오는 중이에요. 몇 초만 기다려 주세요.':'';return}const i=bars.indexOf(b),p=i>0?bars[i-1].close:b.open,r=(b.close/p-1)*100;
+function legend(b){b=b||bars[bars.length-1];if(!b){$('t').textContent=day()?'분봉을 불러오는 중이에요. 몇 초만 기다려 주세요.':'';return}const i=bars.indexOf(b),p=i>0?bars[i-1].close:b.open,r=(b.close/p-1)*100;
   $('t').innerHTML=`${when(b.time)} 시 ${fmt(b.open)} 고 ${fmt(b.high)} 저 ${fmt(b.low)}<br><b>종 ${fmt(b.close)}</b> <span style="color:${r>0?RED:r<0?BLUE:'inherit'}">${r>0?'+':''}${r.toFixed(2)}%</span>${b.lo?` <span style="color:#1fa971">BB3 하단 ${fmt(b.lo)}</span>`:''}`}
 function theme(){let e=P.querySelector('.stApp')||P.body,m=getComputedStyle(e).backgroundColor.match(/[\d.]+/g)||[12,14,17],d=(+m[0]+ +m[1]+ +m[2])/3<128;if(d===dark)return;dark=d;
   const z=document.documentElement.style,c=d?['#282d35','#9ba0a9','#c9a866','#f3f1ec']:['#dcdcd7','#62676f','#8a6a2c','#15171a'];['--l','--s','--g','--i'].forEach((k,i)=>z.setProperty(k,c[i]));
@@ -1523,8 +1532,8 @@ function draw(){S.k.setData(bars.map(b=>({time:b.time,open:b.open,high:b.high,lo
   S.v.setData(bars.map(b=>({time:b.time,value:b.v,color:(b.close>=b.open?RED:BLUE)+'99'})));S.h.setData(bars.map(b=>b.macd==null?{time:b.time}:{time:b.time,value:b.macd-b.sig,color:(b.macd>=b.sig?RED:BLUE)+'88'}));legend()}
 function show(){const n=bars.length,w=unit==='w'?5:unit==='m'?21:1,k=range>0?Math.max(12,Math.round(range/w)):n;if(!n)return;chart.timeScale().setVisibleLogicalRange({from:n-Math.min(k,n)-.5,to:n+1})}
 function mark(){const l=RN[unit]||RN.d;$('r').innerHTML=l.map(([v,t])=>`<button data-r="${v}">${t}</button>`).join('');for(const b of $('u').children)b.classList.toggle('on',b.dataset.u===unit);for(const b of $('r').children)b.classList.toggle('on',+b.dataset.r===range)}
-function pull(){theme();const h=read('ch'),n=read('cn'),q=read('cm'),x=h.length+'|'+q+'|'+n;if(!n||x===seen)return;const first=!seen;seen=x;const m=new Map();for(const b of parse(h))m.set(b.time,b);for(const b of parse(n))m.set(b.time,b);
-  const v=first||!bars.length?null:chart.timeScale().getVisibleLogicalRange(),was=bars.length,head=was?bars[0].time:0;raw=[...m.values()].sort((a,b)=>a.time<b.time?-1:1);mins=parse(q);calc();draw();
+function pull(){theme();const h=read('ch'),n=read('cn'),q=read('cm'),z=read('cq'),x=h.length+'|'+q+'|'+z+'|'+n;if(!n||x===seen)return;const first=!seen;seen=x;const m=new Map();for(const b of parse(h))m.set(b.time,b);for(const b of parse(n))m.set(b.time,b);
+  const v=first||!bars.length?null:chart.timeScale().getVisibleLogicalRange(),was=bars.length,head=was?bars[0].time:0;raw=[...m.values()].sort((a,b)=>a.time<b.time?-1:1);mins=parse(q);quarter=parse(z);calc();draw();
   if(!v||range===0)show();else{const pre=Math.max(0,bars.findIndex(b=>b.time>=head)),d=v.to>=was-1?bars.length-was:pre;if(d)chart.timeScale().setVisibleLogicalRange({from:v.from+d,to:v.to+d})}}
 if(!L)$('c').innerHTML='<p id="m">차트를 불러오지 못했어요. 인터넷을 확인하고 종목을 다시 눌러 주세요.</p>';
 else{chart=L.createChart($('c'),{autoSize:true,layout:{fontSize:11,attributionLogo:true},handleScroll:{horzTouchDrag:true,vertTouchDrag:false,mouseWheel:true,pressedMouseMove:true},handleScale:{pinch:true,mouseWheel:true,axisPressedMouseMove:true},
@@ -1540,7 +1549,7 @@ else{chart=L.createChart($('c'),{autoSize:true,layout:{fontSize:11,attributionLo
     for(const c of cuts){const x=ts.timeToCoordinate(c);if(x===null||x-half-last<26)continue;last=x-half;if(last<0)continue;const p=Math.round(last*z.horizontalPixelRatio)+.5;g.beginPath();g.moveTo(p,0);g.lineTo(p,z.bitmapSize.height);g.stroke()}g.restore()})})}]};
   chart.panes().forEach((p,i)=>{p.setStretchFactor([5,1.2,1.8][i]);p.attachPrimitive(split)});
   chart.subscribeCrosshairMove(e=>legend(e.time&&by[typeof e.time==='object'?`${e.time.year}-${String(e.time.month).padStart(2,0)}-${String(e.time.day).padStart(2,0)}`:e.time]));
-  $('u').onclick=e=>{const b=e.target.dataset.u;if(b&&b!==unit){const o=unit;unit=b;if(b==='n')range=130;else if(o==='n')range=b==='d'?60:750;else if(b!=='d'&&(range===60||range<0))range=750;else if(range<0)range=60;chart.applyOptions({timeScale:{timeVisible:b==='n'}});calc();draw();show();mark()}};
+  $('u').onclick=e=>{const b=e.target.dataset.u;if(b&&b!==unit){const o=day();unit=b;if(day())range={n:130,q:132,h:0}[b];else if(o)range=b==='d'?60:750;else if(b!=='d'&&(range===60||range<0))range=750;else if(range<0)range=60;chart.applyOptions({timeScale:{timeVisible:day()}});calc();draw();show();mark()}};
   $('r').onclick=e=>{if(e.target.dataset.r){range=+e.target.dataset.r;show();mark()}};
   $('c').addEventListener('pointerdown',()=>{if(range!==-1){range=-1;mark()}});$('c').addEventListener('wheel',()=>{if(range!==-1){range=-1;mark()}},{passive:true});
   mark();pull();setInterval(pull,700)}
