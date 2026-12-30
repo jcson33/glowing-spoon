@@ -1,5 +1,6 @@
 import altair as alt
 import streamlit as st
+import streamlit.components.v1 as components
 import requests
 import pandas as pd
 import numpy as np
@@ -1514,6 +1515,12 @@ def show_live():
         r["i"] = i
         r["broker"], r["account"] = split_acc(r["acc"])
         r["broker"] = r["broker"] or "증권사 미기재"
+    # 자산노트에 붙여넣을 전체 합계. 시세를 다 받았을 때만 (고른 증권사와 상관없이 전체)
+    ok, cost, value, _ = totals(rows)
+    base, extra, _, _ = principal(rows, money)
+    text = "" if len(ok) < len(rows) else (f"자산노트 주식 / 투자금액 {f'{base + extra:,.0f}' if base + extra else '미입력'} / 총매입 {cost:,.0f} / 총평가 {value:,.0f}"
+                                           f" / 총손익 {value - cost:+,.0f} / {dt.fromtimestamp(got, KST):%Y-%m-%d %H:%M}")
+    st.markdown(f"<span class='for-note' style='display:none'>{text}</span>", unsafe_allow_html=True)
     # 증권사 고르기, 한 증권사에 계좌가 여럿이면 계좌도 고르기
     by, brokers = "broker", sorted({r["broker"] for r in rows})
     if len(brokers) > 1:
@@ -2068,6 +2075,19 @@ def us_tab():
         edit_us()
         show_us()
 
+def copy_button():
+    """전체 합계를 복사하는 버튼. 숫자는 아래 show_live가 화면에 숨겨 둔 글에서 읽어 늘 최신"""
+    components.html("""<style>body{margin:0}button{width:100%;height:44px;border-radius:12px;border:1px solid #94a3b877;background:#2463d1;color:#fff;font:600 15px sans-serif}button.ok{background:#1b7f55}</style>
+<button id="b">📋 자산노트에 넣을 숫자 복사</button><script>
+const b=document.getElementById('b'),say=(t,c)=>{b.textContent=t;b.className=c;setTimeout(()=>{b.textContent='📋 자산노트에 넣을 숫자 복사';b.className=''},4000)};
+b.onclick=async()=>{let t='';try{t=[...parent.document.querySelectorAll('.for-note')].map(e=>e.textContent.trim()).filter(Boolean).pop()||''}catch{}
+ if(!t)return say('시세를 받는 중이에요. 잠시 뒤 다시 눌러 주세요','');
+ const a=document.createElement('textarea');a.value=t;a.readOnly=true;a.style='position:fixed;top:0;opacity:0;font-size:16px';document.body.append(a);a.focus();a.select();a.setSelectionRange(0,t.length);
+ let done=false;try{done=document.execCommand('copy')}catch{}a.remove();
+ if(!done)try{await navigator.clipboard.writeText(t);done=true}catch{}
+ say(done?'✅ 복사했어요. 자산노트에 붙여넣으세요':'복사하지 못했어요. 다시 눌러 주세요',done?'ok':'')};
+</script>""", height=46)
+
 def my_stocks_tab():
     if len(MY_PASSWORD) < 6:
         st.warning("먼저 비밀번호를 정해 주세요. 이 주소를 아는 사람이 내 종목을 볼 수 없게 막아 줘요.")
@@ -2076,6 +2096,7 @@ def my_stocks_tab():
     if not login("my"):
         return
     edit_stocks()
+    copy_button()
     show_live()
     change_password()
 
