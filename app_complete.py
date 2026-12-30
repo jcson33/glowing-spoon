@@ -1442,11 +1442,13 @@ def yang_trades(rows, cost):
                 hold = None
         elif ready and c[i] > yang[i]:
             hold, ready = {"day": day[i + 1], "i": i + 1, "price": o[i + 1]}, False
+    path = np.concatenate([[o[first + 1]], c[first + 1:]])  # 그냥 들고 있었을 때 가장 크게 줄었던 때
+    stay_drop = float((path / np.maximum.accumulate(path) - 1).min() * 100)
     keep = None
     if hold:
         keep = {"buy": hold["day"], "gain": (c[last] / hold["price"] - 1) * 100}
         money *= c[last] / hold["price"]
-    return {"trades": trades, "keep": keep, "total": (money - 1) * 100, "worst": worst * 100, "stay": (c[last] / o[first + 1] - 1) * 100, "from": day[first + 1], "to": day[last]}
+    return {"trades": trades, "keep": keep, "total": (money - 1) * 100, "worst": worst * 100, "stay": (c[last] / o[first + 1] - 1) * 100, "drop": stay_drop, "from": day[first + 1], "to": day[last]}
 
 def five_years(client, code):
     """옛날 일봉과 최근 일봉을 이어 붙임"""
@@ -1492,13 +1494,14 @@ def yang_test_one(code, where):
     got = st.session_state.get(key)
     if got == "short":
         st.info("시세를 못 받았거나 상장한 지 얼마 안 돼서 계산할 수 없어요.")
-    elif got:
+    elif got and "drop" in got:
         n, win, rate, up, down, avg = test_numbers(got["trades"])
         st.markdown(f"**{dots(got['from'])} ~ {dots(got['to'])}, 이 방법대로 했다면**")
         test_table([("이 방법 수익률", f"{got['total']:+.1f}%", got["total"]), ("그냥 들고 있었다면", f"{got['stay']:+.1f}%", got["stay"]),
                     ("사고판 횟수", f"{n}번 중 {win}번 이익", None), ("이긴 비율", f"{rate:.0f}%", None),
                     ("이익일 때 평균", f"{up:+.1f}%" if win else "없음", up), ("손실일 때 평균", f"{down:+.1f}%" if win < n else "없음", down),
-                    ("한 번에 평균", f"{avg:+.1f}%", avg), ("가장 크게 줄었을 때", f"{got['worst']:.1f}%", got["worst"])])
+                    ("가장 크게 줄었을 때", f"{got['worst']:.1f}%", got["worst"]), ("들고 있었으면 가장 크게", f"{got['drop']:.1f}%", got["drop"]),
+                    ("한 번에 평균", f"{avg:+.1f}%", avg)])
         if got["keep"]:
             st.caption(f"{dots(got['keep']['buy'])}에 사서 지금도 가지고 있는 중이에요 ({got['keep']['gain']:+.1f}%). 횟수에는 넣지 않았어요.")
         if got["trades"]:
@@ -1534,7 +1537,7 @@ def yang_test_many(us=False):
     got = st.session_state.get(me)
     if not got:
         return
-    done = got["done"]
+    done = [d for d in got["done"] if "drop" in d]
     if not done:
         st.info("계산할 수 있는 종목이 없었어요. 잠시 뒤 다시 해 주세요.")
         return
@@ -1548,7 +1551,8 @@ def yang_test_many(us=False):
                 ("이익일 때 평균", f"{up:+.1f}%" if win else "없음", up), ("손실일 때 평균", f"{down:+.1f}%" if win < n else "없음", down),
                 ("이 방법, 가운데 종목", f"{middle('total'):+.1f}%", middle("total")), ("들고 있기, 가운데 종목", f"{middle('stay'):+.1f}%", middle("stay")),
                 ("이 방법, 전체 평균", f"{mean('total'):+.1f}%", mean("total")), ("들고 있기, 전체 평균", f"{mean('stay'):+.1f}%", mean("stay")),
-                ("들고 있기를 이긴 종목", f"{len(done)}개 중 {better}개", None), ("가장 크게 줄었을 때 평균", f"{mean('worst'):.1f}%", mean("worst"))])
+                ("가장 크게 줄었을 때 평균", f"{mean('worst'):.1f}%", mean("worst")), ("들고 있었으면 평균", f"{mean('drop'):.1f}%", mean("drop")),
+                ("들고 있기를 이긴 종목", f"{len(done)}개 중 {better}개", None)])
     line = "<div style='display:flex;justify-content:space-between;gap:8px;padding:5px 2px;border-bottom:1px solid #94a3b833;font-size:14px'><span>{}</span><span>{}</span></div>"
     paint = lambda v: f"<b style='color:{color(v)}'>{v:+.1f}%</b>"
     years = {}
