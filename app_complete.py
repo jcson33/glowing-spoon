@@ -39,11 +39,11 @@ st.markdown("""<style>
 [class*="st-key-card_"] .stButton,[class*="st-key-card_"] .stButton>*{height:100%;width:100%}
 [class*="st-key-card_"] .stButton button{height:100%;width:100%;opacity:0;cursor:pointer}
 [data-testid="stLayoutWrapper"]:has(>.st-key-home_link){height:0!important;margin-bottom:-1rem;overflow:visible;z-index:5}
-.st-key-home_link{height:34px!important;align-items:flex-end}
+.st-key-home_link{height:34px!important;flex-direction:row!important;flex-wrap:nowrap!important;justify-content:flex-end;align-items:center;gap:8px!important}.st-key-home_link>*,.st-key-home_link [data-testid=stElementContainer]{width:auto!important;flex:0 0 auto!important}
 [data-testid="stLayoutWrapper"]:has(>.st-key-home_link){pointer-events:none}
 [class*="st-key-card_sum"]{border-top:0!important}
-.st-key-home_link a{min-height:34px;padding:2px 12px;pointer-events:auto}
-@media(max-width:640px){[data-testid="stTabs"] [role="tablist"]{gap:.55rem!important}[data-testid="stTabs"] [role="tab"] p{font-size:15px!important}[data-testid="stLayoutWrapper"]:has(>.st-key-home_link){height:34px!important;margin-bottom:-.7rem}}
+.st-key-home_link a,.st-key-home_link button{min-height:34px;padding:2px 12px;pointer-events:auto;white-space:nowrap}
+@media(max-width:720px){[data-testid="stTabs"] [role="tablist"]{gap:.55rem!important}[data-testid="stTabs"] [role="tab"] p{font-size:15px!important}[data-testid="stLayoutWrapper"]:has(>.st-key-home_link){height:34px!important;margin-bottom:-.7rem}}
 [class*="st-key-card_"]:has(button:active){background:#94a3b822}
 [data-testid="stTabs"] [role="tab"] p{font-size:16px!important;font-weight:600}
 .stButton button[kind="primary"],[data-testid="stBaseButton-primaryFormSubmit"],[data-testid="stBaseButton-primary"]{background:#c9a866!important;border-color:#c9a866!important;color:#17130a!important;font-weight:700}
@@ -295,6 +295,43 @@ class KISClient:
                 o = o or c
                 out[x["xymd"]] = {"date": x["xymd"], "open": o, "close": c, "high": max(h, o, c), "low": min(l or c, o, c), "vol": num(x.get("tvol"))}
         return [out[d] for d in sorted(out)]
+
+    def get_minutes(self, code, date, hour):
+        """국내 1분봉: date의 hour(HHMMSS)부터 거슬러 최대 120개 {YYMMDDHHMM: (시, 고, 저, 종, 거래량)}. 받지 못하면 None"""
+        data = self._overseas("/uapi/domestic-stock/v1/quotations/inquire-time-dailychartprice", "FHKST03010230",
+                              {"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": code, "FID_INPUT_HOUR_1": hour, "FID_INPUT_DATE_1": date,
+                               "FID_PW_DATA_INCU_YN": "N", "FID_FAKE_TICK_INCU_YN": ""})
+        if not data:
+            return None
+        rows = data.get("output2") or []
+        if not rows and date == dt.now(KST).strftime("%Y%m%d"):  # 오늘 것이 비면 당일 분봉으로 (30개씩)
+            rows = (self._overseas("/uapi/domestic-stock/v1/quotations/inquire-time-itemchartprice", "FHKST03010200",
+                                   {"FID_ETC_CLS_CODE": "", "FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": code, "FID_INPUT_HOUR_1": hour,
+                                    "FID_PW_DATA_INCU_YN": "N"}).get("output2")) or []
+        out = {}
+        for x in rows:
+            o, h, l, c = (num(x.get(k)) for k in ("stck_oprc", "stck_hgpr", "stck_lwpr", "stck_prpr"))
+            if x.get("stck_bsop_date") == date and x.get("stck_cntg_hour") and c > 0:
+                out[date[2:] + x["stck_cntg_hour"][:4]] = (o or c, h or c, l or c, c, num(x.get("cntg_vol")))
+        return out
+
+    def get_us_minutes(self, code, before=""):
+        """미국 3분봉 최대 120개 {한국 시각 YYMMDDHHMM: (시, 고, 저, 종, 거래량)}와 다음에 이어 받을 뉴욕 시각. 받지 못하면 None"""
+        _, exch, sym = code.split(":", 2)
+        data = self._overseas("/uapi/overseas-price/v1/quotations/inquire-time-itemchartprice", "HHDFS76950200",
+                              {"AUTH": "", "EXCD": exch, "SYMB": sym, "NMIN": "3", "PINC": "1", "NEXT": "1" if before else "", "NREC": "120", "FILL": "", "KEYB": before})
+        if not data:
+            return None
+        out, first = {}, ""
+        for x in data.get("output2") or []:
+            c = num(x.get("last"))
+            if x.get("kymd") and x.get("khms") and c > 0:
+                out[x["kymd"][2:] + x["khms"].zfill(6)[:4]] = (num(x.get("open")) or c, num(x.get("high")) or c, num(x.get("low")) or c, c, num(x.get("evol")))
+                at = x["xymd"] + x["xhms"].zfill(6)
+                first = min(first or at, at)
+        if first:
+            first = (datetime.datetime.strptime(first, "%Y%m%d%H%M%S") - datetime.timedelta(minutes=3)).strftime("%Y%m%d%H%M%S")
+        return out, first
 
     def get_us_dividends(self, sym, start):
         """한국투자증권 권리 조회로 본 배당 {기준일: 주당 달러}. start는 YYYYMMDD"""
@@ -1009,7 +1046,7 @@ def us_shot_form(found, no, rows):
             if amount:
                 old.update(amount=float(amount), kind=US_UNITS[unit], on=True)
         st.session_state.update(us_acc=acc, form_no=st.session_state.get("form_no", 0) + 1)
-        message = f"미국주식 {len(picked)}종목을 {acc}에 등록했어요. 위의 🌎 미국 메뉴에서 볼 수 있어요."
+        message = f"미국주식 {len(picked)}종목을 {acc}에 등록했어요. 위의 미국 메뉴에서 볼 수 있어요."
         if not store_us(items, message, True):
             st.session_state["form_no"] -= 1
 
@@ -1072,6 +1109,18 @@ def add_by_shot(rows, no, only_us=False):
             gone = [r["name"] for r in rows if clean and same(r) and r["code"] not in found]
             store(keep + list(fresh.values()), f"{acc}에 {len(new)}종목을 등록했어요." + (f" 지운 종목: {', '.join(gone)}" if gone else ""))
 
+@st.dialog("캡처로 한 번에 등록", width="large")
+def shot_dialog():
+    try:
+        add_by_shot(load_rows()[0], st.session_state.get("form_no", 0))
+    except StoreError as e:
+        st.error(str(e))
+
+@st.fragment
+def shot_button():
+    if st.button("캡처로 한 번에 등록", key="shot_open"):
+        shot_dialog()
+
 @st.fragment
 def edit_stocks():
     said = st.session_state.pop("said", None)
@@ -1080,14 +1129,6 @@ def edit_stocks():
     slot = st.container()
     if said:
         slot.success(said)
-    if GIST_TOKEN:
-        with st.expander("캡처로 한 번에 등록"):
-            try:
-                add_by_shot(load_rows()[0], st.session_state.get("form_no", 0))
-            except StoreError as e:
-                st.error(str(e))
-            if st.session_state.get("undo") is not None and st.button("방금 바꾼 것 되돌리기", key="undo_shot"):
-                store(st.session_state["undo"], "되돌렸어요.")
     with st.expander("종목 추가 · 고치기"):
         if not GIST_TOKEN:
             st.markdown("**처음 한 번만** 저장 공간을 연결하면, 다음부터는 여기서 바로 추가할 수 있어요.\n\n"
@@ -1344,12 +1385,88 @@ def day_text(rows):
     n = lambda v: f"{v:.4f}".rstrip("0").rstrip(".")
     return ";".join(",".join([x["date"][2:]] + [n(x[k] or x["close"]) for k in ("open", "high", "low", "close")] + [f"{x['vol']:.0f}"]) for x in rows)
 
+@st.cache_resource
+def minute_box():
+    return {"data": {}, "full": {}, "tried": {}, "busy": set(), "lock": threading.Lock()}
+
+def kr_day(client, code, date):
+    """하루치 국내 1분봉. 끝까지 받지 못하면 None"""
+    out, hour = {}, "153000"
+    for _ in range(14):
+        part = client.get_minutes(code, date, hour)
+        time.sleep(0.08)
+        if part is None:
+            return None
+        new = {k: v for k, v in part.items() if k not in out}
+        if not new:
+            break
+        out.update(new)
+        first = min(out)[-4:]
+        if first <= "0900":
+            break
+        hour = (datetime.datetime.strptime(first, "%H%M") - datetime.timedelta(minutes=1)).strftime("%H%M%S")
+    return out
+
+def minute_text(code, dates):
+    """최근 5거래일 3분봉을 뒤에서 받아 둠. 그 뒤로는 1분마다 새 것만 더함"""
+    box, now, client = minute_box(), time.time(), get_kis_client()
+    rows = box["data"].get(code, {})
+    with box["lock"]:
+        go = now - box["tried"].get(code, 0) > 60 and code not in box["busy"]
+        if go:
+            box["busy"].add(code)
+            box["tried"][code] = now
+    if go:
+        def work():
+            try:
+                if not client.authenticate():
+                    return
+                have = dict(box["data"].get(code, {}))
+                if ":" in code:
+                    before, pages = "", 1 if have else 6
+                    for _ in range(pages):
+                        got = client.get_us_minutes(code, before)
+                        time.sleep(0.1)
+                        if not got or not got[0]:
+                            break
+                        have.update(got[0])
+                        before = got[1]
+                        box["data"][code] = dict(have)
+                else:
+                    full, today = box["full"].setdefault(code, set()), dt.now(KST).strftime("%Y%m%d")
+                    for date in sorted(dates[-5:], reverse=True):  # 최근 날부터 보이게
+                        if date in full:
+                            if date != today:
+                                continue
+                            part = client.get_minutes(code, date, min(dt.now(KST).strftime("%H%M%S"), "153000"))
+                        else:
+                            part = kr_day(client, code, date)
+                            if part:
+                                full.add(date)
+                        if part:
+                            have.update(part)
+                            box["data"][code] = dict(have)
+                for old in list(box["data"])[:-20]:
+                    box["data"].pop(old, None)
+                    box["full"].pop(old, None)
+            finally:
+                box["busy"].discard(code)
+        threading.Thread(target=work, daemon=True).start()
+    out = {}
+    for k in sorted(rows):  # 1분봉을 3분씩 묶음
+        o, h, l, c, v = rows[k]
+        slot = f"{k[:8]}{int(k[8:]) // 3 * 3:02d}"
+        a = out.get(slot)
+        out[slot] = [a[0], max(a[1], h), min(a[2], l), c, a[4] + v] if a else [o, h, l, c, v]
+    n = lambda v: f"{v:.4f}".rstrip("0").rstrip(".")
+    return ";".join(",".join([k] + [n(x) for x in v[:4]] + [f"{v[4]:.0f}"]) for k, v in out.items())
+
 @st.fragment(run_every=5)
 def chart_feed(code, key):
     """차트가 읽어 갈 숫자를 화면에 숨겨 둠. 차트 창은 그대로라 늘려 본 상태가 유지됨"""
     df, _ = chart_data(code)
     if df is not None:
-        st.markdown(f"<span class='ch{key}' style='display:none'>{past_days(code)}</span><span class='cn{key}' style='display:none'>{day_text(df.to_dict('records'))}</span>", unsafe_allow_html=True)
+        st.markdown(f"<span class='ch{key}' style='display:none'>{past_days(code)}</span><span class='cm{key}' style='display:none'>{minute_text(code, df['date'].tolist())}</span><span class='cn{key}' style='display:none'>{day_text(df.to_dict('records'))}</span>", unsafe_allow_html=True)
 
 def draw_chart(row, where="my"):
     df, sig = chart_data(row["code"])
@@ -1364,7 +1481,7 @@ def draw_chart(row, where="my"):
                 " <span style='color:#94a3b8'>━ 20일선</span>" + (" <span style='color:#a855f7'>┅ 내 평균</span>" if avg else "") + "</div>", unsafe_allow_html=True)
     frame(CHART_PAGE.replace("__KEY__", key).replace("__AVG__", f"{avg:.4f}").replace("__DEC__", "2" if usd else "0"), 535)
     chart_feed(row["code"], key)
-    tip = "두 손가락으로 벌리면 커지고, 옆으로 밀면 예전 차트가 나와요. PC는 마우스 휠과 끌기로 돼요."
+    tip = ("3분봉은 한국 시간이에요. " if usd else "") + "두 손가락으로 벌리면 커지고, 옆으로 밀면 예전 차트가 나와요. PC는 마우스 휠과 끌기로 돼요."
     if sig is None or df["signal"].isna().all():
         st.caption(f"상장한 지 얼마 안 돼 가격이 {len(df)}일 치뿐이라 BB3와 MACD는 아직 다 나오지 않아요. {tip}")
         return
@@ -1374,41 +1491,43 @@ def draw_chart(row, where="my"):
 
 CHART_PAGE = r"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <style>body{margin:0;font:13px "Source Sans","Noto Sans KR",sans-serif;-webkit-user-select:none;user-select:none}
-.b{display:flex;justify-content:space-between;gap:6px;height:34px}.b div{display:flex;gap:4px}
+@media(max-width:380px){button{min-width:32px;padding:0 6px}}.b{display:flex;justify-content:space-between;gap:6px;height:34px}.b div{display:flex;gap:4px}
 button{min-width:38px;height:32px;padding:0 9px;border-radius:9px;border:1px solid var(--l);background:none;color:var(--s);font:600 13px inherit;font-family:inherit;cursor:pointer}
 button.on{color:var(--g);border-color:var(--g)}#t{height:36px;line-height:18px;color:var(--s);font-size:12px;overflow:hidden}#t b{color:var(--i);font-weight:600}
 #c{height:460px;touch-action:pan-y}#m{color:var(--s);padding:20px 4px}</style>
-<div class="b"><div id="u"><button data-u="d">일</button><button data-u="w">주</button><button data-u="m">월</button></div><div id="r"><button data-r="60">3달</button><button data-r="250">1년</button><button data-r="750">3년</button><button data-r="0">전체</button></div></div>
+<div class="b"><div id="u"><button data-u="n">3분</button><button data-u="d">일</button><button data-u="w">주</button><button data-u="m">월</button></div><div id="r"></div></div>
 <div id="t"></div><div id="c"></div>
 <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.0.8/dist/lightweight-charts.standalone.production.js" integrity="sha384-8J8e9bGIwf7e9BLO5rwf4zJwNRKcypGnvuGzORD/t4TrFA1gWbl3Hsi/RvyWwBKl" crossorigin="anonymous"></script>
 <script>
 const KEY='__KEY__',AVG=__AVG__,DEC=__DEC__,L=window.LightweightCharts,$=i=>document.getElementById(i),P=parent.document,RED='#e5383b',BLUE='#2f7bf6';
 const fmt=v=>v.toLocaleString('ko-KR',{minimumFractionDigits:DEC,maximumFractionDigits:DEC}),iso=d=>`20${d.slice(0,2)}-${d.slice(2,4)}-${d.slice(4,6)}`;
-let unit='d',raw=[],bars=[],by={},seen='',chart,S={},range=60,dark=null,old=0;
+let unit='d',raw=[],mins=[],bars=[],by={},seen='',chart,S={},range=60,dark=null,old=0;
 const read=c=>{const e=[...P.querySelectorAll('.'+c+KEY)].pop();return e?e.textContent.trim():''};
-const parse=t=>t.split(';').filter(Boolean).map(x=>{const [d,o,h,l,c,v]=x.split(',');return {time:iso(d),open:+o,high:+h,low:+l,close:+c,v:+v}});
-const group=()=>{if(unit==='d')return raw;const out=[];let k='';for(const b of raw){const d=new Date(b.time+'T00:00:00Z'),q=unit==='m'?b.time.slice(0,7):Math.floor((d/864e5+3)/7)+'';
+const parse=t=>t.split(';').filter(Boolean).map(x=>{const [d,o,h,l,c,v]=x.split(',');return {time:d.length>6?Date.UTC(2000+ +d.slice(0,2),d.slice(2,4)-1,+d.slice(4,6),+d.slice(6,8),+d.slice(8,10))/1000:iso(d),open:+o,high:+h,low:+l,close:+c,v:+v}});
+const group=()=>{if(unit==='n')return mins;if(unit==='d')return raw;const out=[];let k='';for(const b of raw){const d=new Date(b.time+'T00:00:00Z'),q=unit==='m'?b.time.slice(0,7):Math.floor((d/864e5+3)/7)+'';
   if(q!==k){k=q;out.push({...b})}else{const a=out[out.length-1];a.high=Math.max(a.high,b.high);a.low=Math.min(a.low,b.low);a.close=b.close;a.v+=b.v}}return out};
 const ema=(a,n)=>{const k=2/(n+1);let p=a[0];return a.map((x,i)=>p=i?x*k+p*(1-k):x)};
 function calc(){bars=group();by={};const c=bars.map(b=>b.close),e1=ema(c,12),e2=ema(c,26),m=c.map((_,i)=>e1[i]-e2[i]),g=ema(m,9);
   bars.forEach((b,i)=>{const w=c.slice(Math.max(0,i-19),i+1);if(i>=19){const a=w.reduce((x,y)=>x+y)/20,s=Math.sqrt(w.reduce((x,y)=>x+(y-a)**2,0)/20);b.mid=a;b.up=a+3*s;b.lo=a-3*s}if(i>=4)b.m5=w.slice(-5).reduce((x,y)=>x+y)/5;if(i>=33){b.macd=m[i];b.sig=g[i]}by[b.time]=b})}
+const when=t=>{if(typeof t!=='number')return t.replaceAll('-','.');const d=new Date(t*1000).toISOString();return d.slice(2,10).replaceAll('-','.')+' '+d.slice(11,16)};
+const RN={n:[[130,'1일'],[390,'3일'],[0,'전체']],d:[[60,'3달'],[250,'1년'],[750,'3년'],[0,'전체']]};
 const pts=k=>bars.map(b=>b[k]==null?{time:b.time}:{time:b.time,value:b[k]});
-function legend(b){b=b||bars[bars.length-1];if(!b)return;const i=bars.indexOf(b),p=i>0?bars[i-1].close:b.open,r=(b.close/p-1)*100;
-  $('t').innerHTML=`${b.time.replaceAll('-','.')} 시 ${fmt(b.open)} 고 ${fmt(b.high)} 저 ${fmt(b.low)}<br><b>종 ${fmt(b.close)}</b> <span style="color:${r>0?RED:r<0?BLUE:'inherit'}">${r>0?'+':''}${r.toFixed(2)}%</span>${b.lo?` <span style="color:#1fa971">BB3 하단 ${fmt(b.lo)}</span>`:''}`}
+function legend(b){b=b||bars[bars.length-1];if(!b){$('t').textContent=unit==='n'?'3분봉을 불러오는 중이에요. 몇 초만 기다려 주세요.':'';return}const i=bars.indexOf(b),p=i>0?bars[i-1].close:b.open,r=(b.close/p-1)*100;
+  $('t').innerHTML=`${when(b.time)} 시 ${fmt(b.open)} 고 ${fmt(b.high)} 저 ${fmt(b.low)}<br><b>종 ${fmt(b.close)}</b> <span style="color:${r>0?RED:r<0?BLUE:'inherit'}">${r>0?'+':''}${r.toFixed(2)}%</span>${b.lo?` <span style="color:#1fa971">BB3 하단 ${fmt(b.lo)}</span>`:''}`}
 function theme(){let e=P.querySelector('.stApp')||P.body,m=getComputedStyle(e).backgroundColor.match(/[\d.]+/g)||[12,14,17],d=(+m[0]+ +m[1]+ +m[2])/3<128;if(d===dark)return;dark=d;
   const z=document.documentElement.style,c=d?['#282d35','#9ba0a9','#c9a866','#f3f1ec']:['#dcdcd7','#62676f','#8a6a2c','#15171a'];['--l','--s','--g','--i'].forEach((k,i)=>z.setProperty(k,c[i]));
   document.documentElement.style.colorScheme=d?'dark':'light';document.body.style.background=`rgb(${m.slice(0,3)})`;
   chart&&chart.applyOptions({layout:{background:{color:`rgb(${m.slice(0,3)})`},textColor:c[1],panes:{separatorColor:c[0]}},grid:{vertLines:{visible:false},horzLines:{color:d?'#1b2027':'#e6e6e2'}},rightPriceScale:{borderColor:c[0]},timeScale:{borderColor:c[0]}})}
 function draw(){S.k.setData(bars.map(b=>({time:b.time,open:b.open,high:b.high,low:b.low,close:b.close})));for(const k of ['up','mid','lo','m5','macd','sig'])S[k].setData(pts(k));
   S.v.setData(bars.map(b=>({time:b.time,value:b.v,color:(b.close>=b.open?RED:BLUE)+'99'})));S.h.setData(bars.map(b=>b.macd==null?{time:b.time}:{time:b.time,value:b.macd-b.sig,color:(b.macd>=b.sig?RED:BLUE)+'88'}));legend()}
-function show(){const n=bars.length,w=unit==='w'?5:unit==='m'?21:1,k=range?Math.max(12,Math.round(range/w)):n;chart.timeScale().setVisibleLogicalRange({from:n-Math.min(k,n)-.5,to:n+1})}
-function mark(){for(const b of $('u').children)b.classList.toggle('on',b.dataset.u===unit);for(const b of $('r').children)b.classList.toggle('on',+b.dataset.r===range)}
-function pull(){theme();const h=read('ch'),n=read('cn'),s=h.length+'|'+n;if(!n||s===seen)return;const first=!seen;seen=s;const m=new Map();for(const b of parse(h))m.set(b.time,b);for(const b of parse(n))m.set(b.time,b);
-  const v=first?null:chart.timeScale().getVisibleLogicalRange(),before=bars.length;raw=[...m.values()].sort((a,b)=>a.time<b.time?-1:1);calc();draw();
-  if(first||range===0)show();else if(v){const d=bars.length-before;chart.timeScale().setVisibleLogicalRange({from:v.from+d,to:v.to+d})}}
+function show(){const n=bars.length,w=unit==='w'?5:unit==='m'?21:1,k=range>0?Math.max(12,Math.round(range/w)):n;if(!n)return;chart.timeScale().setVisibleLogicalRange({from:n-Math.min(k,n)-.5,to:n+1})}
+function mark(){const l=RN[unit]||RN.d;$('r').innerHTML=l.map(([v,t])=>`<button data-r="${v}">${t}</button>`).join('');for(const b of $('u').children)b.classList.toggle('on',b.dataset.u===unit);for(const b of $('r').children)b.classList.toggle('on',+b.dataset.r===range)}
+function pull(){theme();const h=read('ch'),n=read('cn'),q=read('cm'),x=h.length+'|'+q+'|'+n;if(!n||x===seen)return;const first=!seen;seen=x;const m=new Map();for(const b of parse(h))m.set(b.time,b);for(const b of parse(n))m.set(b.time,b);
+  const v=first||!bars.length?null:chart.timeScale().getVisibleLogicalRange(),was=bars.length,head=was?bars[0].time:0;raw=[...m.values()].sort((a,b)=>a.time<b.time?-1:1);mins=parse(q);calc();draw();
+  if(!v||range===0)show();else{const pre=Math.max(0,bars.findIndex(b=>b.time>=head)),d=v.to>=was-1?bars.length-was:pre;if(d)chart.timeScale().setVisibleLogicalRange({from:v.from+d,to:v.to+d})}}
 if(!L)$('c').innerHTML='<p id="m">차트를 불러오지 못했어요. 인터넷을 확인하고 종목을 다시 눌러 주세요.</p>';
 else{chart=L.createChart($('c'),{autoSize:true,layout:{fontSize:11,attributionLogo:true},handleScroll:{horzTouchDrag:true,vertTouchDrag:false,mouseWheel:true,pressedMouseMove:true},handleScale:{pinch:true,mouseWheel:true,axisPressedMouseMove:true},
-  timeScale:{rightOffset:1,minBarSpacing:.3,fixLeftEdge:true,tickMarkFormatter:(t,k)=>{const [y,m,d]=(typeof t==='string'?t:`${t.year}-${t.month}-${t.day}`).split('-');return k===0?y+'':k===1?`${+m}월`:`${+m}/${+d}`}},localization:{locale:'ko-KR',dateFormat:'yyyy.MM.dd'},crosshair:{mode:0}});
+  timeScale:{rightOffset:1,minBarSpacing:.3,secondsVisible:false,fixLeftEdge:true,tickMarkFormatter:(t,k)=>{if(typeof t==='number'){const d=new Date(t*1000).toISOString();return k<3?`${+d.slice(5,7)}/${+d.slice(8,10)}`:d.slice(11,16)}const [y,m,d]=(typeof t==='string'?t:`${t.year}-${t.month}-${t.day}`).split('-');return k===0?y+'':k===1?`${+m}월`:`${+m}/${+d}`}},localization:{locale:'ko-KR',timeFormatter:t=>when(typeof t==='object'?`${t.year}-${String(t.month).padStart(2,0)}-${String(t.day).padStart(2,0)}`:t)},crosshair:{mode:0}});
   const pf={type:'custom',minMove:DEC?.01:1,formatter:fmt},q={priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false,priceFormat:pf},ln=(c,w,p=0,o={})=>chart.addSeries(L.LineSeries,{...q,color:c,lineWidth:w,...o},p);
   S.up=ln('#94a3b8',1,0,{lineStyle:2});S.mid=ln('#94a3b8',1);S.lo=ln('#1fa971',2);S.m5=ln('#f59e0b',2);
   S.k=chart.addSeries(L.CandlestickSeries,{upColor:RED,borderUpColor:RED,wickUpColor:RED,downColor:BLUE,borderDownColor:BLUE,wickDownColor:BLUE,priceFormat:pf},0);
@@ -1416,8 +1535,8 @@ else{chart=L.createChart($('c'),{autoSize:true,layout:{fontSize:11,attributionLo
   S.v=chart.addSeries(L.HistogramSeries,{...q,priceFormat:{type:'custom',minMove:1,formatter:v=>v>=1e8?(v/1e8).toFixed(1)+'억':v>=1e4?Math.round(v/1e4).toLocaleString()+'만':Math.round(v)+''}},1);
   S.h=chart.addSeries(L.HistogramSeries,q,2);S.macd=ln('#f59e0b',2,2);S.sig=ln('#94a3b8',1,2);
   chart.panes().forEach((p,i)=>p.setStretchFactor([5,1.2,1.8][i]));
-  chart.subscribeCrosshairMove(e=>legend(e.time&&by[typeof e.time==='string'?e.time:'']));
-  $('u').onclick=e=>{const b=e.target.dataset.u;if(b){unit=b;if(b!=='d'&&range===60)range=750;calc();draw();show();mark()}};
+  chart.subscribeCrosshairMove(e=>legend(e.time&&by[typeof e.time==='object'?`${e.time.year}-${String(e.time.month).padStart(2,0)}-${String(e.time.day).padStart(2,0)}`:e.time]));
+  $('u').onclick=e=>{const b=e.target.dataset.u;if(b&&b!==unit){const o=unit;unit=b;if(b==='n')range=130;else if(o==='n')range=b==='d'?60:750;else if(b!=='d'&&(range===60||range<0))range=750;else if(range<0)range=60;chart.applyOptions({timeScale:{timeVisible:b==='n'}});calc();draw();show();mark()}};
   $('r').onclick=e=>{if(e.target.dataset.r){range=+e.target.dataset.r;show();mark()}};
   $('c').addEventListener('pointerdown',()=>{if(range!==-1){range=-1;mark()}});$('c').addEventListener('wheel',()=>{if(range!==-1){range=-1;mark()}},{passive:true});
   mark();pull();setInterval(pull,700)}
@@ -2139,11 +2258,6 @@ def edit_us():
     slot = st.container()  # 알림이 생겨도 펼친 칸이 닫히지 않게
     if said:
         slot.success(said)
-    with st.expander("캡처로 한 번에 등록"):
-        try:
-            add_by_shot(load_rows()[0], st.session_state.get("form_no", 0), only_us=True)
-        except StoreError as e:
-            st.error(str(e))
     with st.expander("추가 · 고치기 · 배당"):
         try:
             items, kr = load_us(), load_rows()[0]
@@ -2434,6 +2548,8 @@ if not APP_KEY or not APP_SECRET:
     st.info("Streamlit Cloud Secrets에 APP_KEY, APP_SECRET을 입력하세요.")
 else:
     with keyed("home_link"):
+        if GIST_TOKEN and st.session_state.get("my_ok") == login_box()["round"]:
+            shot_button()
         st.link_button("← 자산노트로 돌아가기", HOME_URL)
     tab0, tab4, tab2, tab1, tab3 = st.tabs(["한국", "미국", "BB3+MACD", "급등", "거래대금"])
     with tab0:
