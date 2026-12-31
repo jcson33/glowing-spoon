@@ -2510,7 +2510,7 @@ def change_password():
                 if not store_state()["id"]:
                     save_rows(load_rows()[0])
                 _github("PATCH", f"/gists/{store_state()['id']}", json={"files": {"pw.txt": {"content": _box().encrypt(json.dumps(pw).encode()).decode()}, "face.txt": {"content": face_text([])}}})
-                face_box().update(list=[], time=time.time())
+                face_box().update(list=[], stay=[], picked=False, time=time.time())
             except StoreError as e:
                 st.error(str(e))
                 return
@@ -2521,7 +2521,7 @@ def change_password():
 # 얼굴인식(패스키): 얼굴은 휴대폰 안에서만 확인하고, 앱에는 휴대폰이 만든 공개 열쇠만 암호로 저장함
 @st.cache_resource
 def face_box():
-    return {"list": None, "time": 0.0}
+    return {"list": None, "stay": [], "picked": False, "time": 0.0}
 
 def face_list():
     """등록한 기기들 [{id, key, origin, day}]. 비밀번호를 바꾸거나 Secrets의 MY_PASSWORD를 새로 적으면 모두 지워짐"""
@@ -2529,26 +2529,46 @@ def face_list():
     if box["list"] is None or time.time() - box["time"] > 600:
         gid = store_state()["id"] or next((g["id"] for g in _github("GET", "/gists?per_page=100") if g.get("description") == GIST_NAME), None)
         file = _github("GET", f"/gists/{gid}")["files"].get("face.txt") if gid else None
-        out = []
+        out = {}
         if file:
             try:
                 got = json.loads(_box().decrypt(file["content"].encode()))
                 if hmac.compare_digest(got["base"], scramble(MY_PASSWORD, bytes.fromhex(got["salt"]))):
-                    out = got["list"]
+                    out = got
             except Exception:
-                out = []
-        box.update(list=out, time=time.time())
+                out = {}
+        box.update(list=out.get("list", []), stay=out.get("stay", []), picked=out.get("picked", False), time=time.time())
     return box["list"]
 
-def face_text(items):
+def face_text(items, stay=(), picked=False):
     salt = os.urandom(16)
-    return _box().encrypt(json.dumps({"salt": salt.hex(), "base": scramble(MY_PASSWORD, salt), "list": items}).encode()).decode()
+    return _box().encrypt(json.dumps({"salt": salt.hex(), "base": scramble(MY_PASSWORD, salt), "list": items, "stay": list(stay), "picked": picked}).encode()).decode()
 
-def face_save(items):
+def face_save(items=None, stay=None):
+    face_list()  # 다른 곳에서 바꾼 것이 있으면 함께 남김
+    box = face_box()
+    items = box["list"] if items is None else items
+    stay = [x for x in (box["stay"] if stay is None else stay) if x["until"] > time.time()][-10:]
     if not store_state()["id"]:
         save_rows(load_rows()[0])
-    _github("PATCH", f"/gists/{store_state()['id']}", json={"files": {"face.txt": {"content": face_text(items)}}})
-    face_box().update(list=items, time=time.time())
+    _github("PATCH", f"/gists/{store_state()['id']}", json={"files": {"face.txt": {"content": face_text(items, stay, True)}}})
+    box.update(list=items, stay=stay, picked=True, time=time.time())
+
+# 30일 자동 로그인: 이 기기에만 긴 열쇠를 두고, 앱에는 그 열쇠의 흔적(되돌릴 수 없음)과 끝나는 날만 저장함
+STAY_DAYS = 30
+
+def stay_ok(token):
+    face_list()
+    mark = hashlib.sha256(str(token).encode()).hexdigest()
+    return next((mark for x in face_box()["stay"] if hmac.compare_digest(x["h"], mark) and x["until"] > time.time()), "")
+
+def device_write():
+    """고른 방법을 이 기기에 적어 둠"""
+    todo = st.session_state.get("device")
+    if todo:
+        with keyed("face_js_write"):
+            frame("<script>try{const s=parent.localStorage;" + "".join(
+                f"s.removeItem('{k}');" if v is None else f"s.setItem('{k}',{json.dumps(v)});" for k, v in todo.items()) + "}catch(x){}</script>", 1)
 
 def b64(text):
     return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
@@ -2588,21 +2608,22 @@ def face_ok(got, challenge):
         return False
 
 FACE_PAGE = r"""<!doctype html><meta charset="utf-8"><script>
-const W=parent,D=W.document,NEW=__NEW__,CH='__CH__',IDS=__IDS__,WH='__WH__';
+const W=parent,D=W.document,NEW=__NEW__,FORCE=__FORCE__,DROP=__DROP__,CH='__CH__',IDS=__IDS__,WH='__WH__';
 const un=t=>Uint8Array.from(atob(t.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0)),en=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 function send(o){const i=D.querySelector('[class*="st-key-face_in_'+WH+'"] input');if(!i)return;Object.getOwnPropertyDescriptor(W.HTMLInputElement.prototype,'value').set.call(i,JSON.stringify(o));i.dispatchEvent(new W.Event('input',{bubbles:true}));
   setTimeout(()=>{for(const t of ['keydown','keypress','keyup'])i.dispatchEvent(new W.KeyboardEvent(t,{key:'Enter',code:'Enter',keyCode:13,which:13,charCode:13,bubbles:true}));i.dispatchEvent(new W.FocusEvent('focusout',{bubbles:true}))},80)}
 let busy=false,stop=null,turn=0;
-const mark=()=>{try{W.localStorage.setItem('face','1');W.__faceStop=false}catch(x){}};
-function go(e){const self=!e;if(e){e.preventDefault();e.stopImmediatePropagation()}if(busy){if(self||!stop)return;stop.abort()}if(!W.PublicKeyCredential||!W.navigator.credentials){if(!self)send({ch:CH,err:'none'});return}busy=true;const my=++turn;stop=self?new W.AbortController():null;
+const LS=(k,v)=>{try{if(v===undefined)return W.localStorage.getItem(k);v===null?W.localStorage.removeItem(k):W.localStorage.setItem(k,v)}catch(x){}return null},mark=id=>{if(NEW||LS('face')!=='0')LS('face','1');LS('fid',id);W.__faceStop=false};if(DROP)LS('stay',null);
+function go(e){const self=!e;if(e){e.preventDefault();e.stopImmediatePropagation()}if(busy){if(self||!stop)return;stop.abort()}if(!W.PublicKeyCredential||!W.navigator.credentials){if(!self)send({ch:CH,err:'none'});return}if(NEW&&!FORCE&&IDS.includes(LS('fid'))){send({ch:CH,have:1});return}busy=true;const my=++turn;stop=self?new W.AbortController():null;
   const ids=IDS.map(x=>({type:'public-key',id:un(x)})),p=NEW?W.navigator.credentials.create({publicKey:{challenge:un(CH),rp:{name:'내 주식'},user:{id:W.crypto.getRandomValues(new Uint8Array(16)),name:'내 주식',displayName:'내 주식'},pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],authenticatorSelection:{authenticatorAttachment:'platform',residentKey:'preferred',userVerification:'required'},attestation:'none',timeout:90000}})
     :W.navigator.credentials.get({...(stop?{signal:stop.signal}:{}),publicKey:{challenge:un(CH),allowCredentials:ids,userVerification:'required',timeout:90000}});
-  p.then(c=>{mark();const r=c.response;send(NEW?{ch:CH,id:en(c.rawId),client:en(r.clientDataJSON),auth:en(r.getAuthenticatorData()),key:en(r.getPublicKey())}:{ch:CH,id:en(c.rawId),client:en(r.clientDataJSON),auth:en(r.authenticatorData),sign:en(r.signature)})}).catch(x=>{if(self)W.__faceStop=true;else send({ch:CH,err:x.name||'x'})}).finally(()=>{if(my===turn){busy=false;stop=null}})}
+  p.then(c=>{mark(en(c.rawId));const r=c.response;send(NEW?{ch:CH,id:en(c.rawId),client:en(r.clientDataJSON),auth:en(r.getAuthenticatorData()),key:en(r.getPublicKey())}:{ch:CH,id:en(c.rawId),client:en(r.clientDataJSON),auth:en(r.authenticatorData),sign:en(r.signature)})}).catch(x=>{if(self)W.__faceStop=true;else send({ch:CH,err:x.name||'x'})}).finally(()=>{if(my===turn){busy=false;stop=null}})}
 // 화면이 새로 그려지면 단추도 바뀌므로 계속 이어 붙임
 function bind(){const b=D.querySelector('[class*="st-key-face_go_'+WH+'"] button');if(b&&b.__face!==go){if(b.__face)b.removeEventListener('click',b.__face,true);b.__face=go;b.addEventListener('click',go,true)}}
 // 이 기기에서 등록했거나 써 본 적이 있으면 화면이 열릴 때 저절로 한 번 물어봄
 let asked=NEW;
-function self(){if(asked||W.__faceStop||D.visibilityState!=='visible')return;const b=D.querySelector('[class*="st-key-face_go_'+WH+'"] button');if(!b||!b.offsetParent)return;let mine=false;try{mine=W.localStorage.getItem('face')==='1'}catch(x){}asked=true;if(mine)go()}
+function self(){if(asked||D.visibilityState!=='visible')return;const i=D.querySelector('[class*="st-key-face_in_'+WH+'"] input');if(!i||!i.offsetParent)return;const t=LS('stay');if(t){asked=true;send({ch:CH,stay:t});return}
+  const b=D.querySelector('[class*="st-key-face_go_'+WH+'"] button');if(!b)return;asked=true;if(!W.__faceStop&&LS('face')==='1')go()}
 bind();setInterval(()=>{bind();self()},250);
 </script>"""
 
@@ -2610,16 +2631,18 @@ FACE_SAY = {"none": "이 창에서는 얼굴인식을 쓸 수 없어요. 아래�
             "NotAllowedError": "얼굴인식이 안 됐어요. 비밀번호로 연 다음, 위쪽 단추로 다시 등록할 수 있어요.",
             "InvalidStateError": "얼굴인식을 하지 못했어요. 다시 눌러 주세요."}
 
-def face_button(where, label, new, main=False):
+def face_button(where, label, new, main=False, force=False):
     """얼굴인식 단추. 휴대폰이 답을 보내오면 그 답을, 아니면 None. 문제(challenge)는 한 번만 씀"""
     no = st.session_state.setdefault(f"face_no_{where}", 0)
     challenge = st.session_state.setdefault(f"face_ch_{where}", base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("="))
-    with keyed(f"face_go_{where}"):
-        st.button(label, key=f"face_b_{where}", type="primary" if main else "secondary", use_container_width=True)
+    if label:
+        with keyed(f"face_go_{where}"):
+            st.button(label, key=f"face_b_{where}", type="primary" if main else "secondary", use_container_width=True)
     with keyed(f"face_in_{where}"):
         raw = st.text_input("얼굴인식 답", key=f"face_t_{where}_{no}", label_visibility="collapsed")
     with keyed(f"face_js_{where}"):
-        frame(FACE_PAGE.replace("__NEW__", "true" if new else "false").replace("__CH__", challenge).replace("__WH__", where)
+        frame(FACE_PAGE.replace("__NEW__", "true" if new else "false").replace("__FORCE__", "true" if force else "false")
+              .replace("__DROP__", "true" if st.session_state.get("stay_bad") else "false").replace("__CH__", challenge).replace("__WH__", where)
               .replace("__IDS__", json.dumps([x["id"] for x in face_list()])), 1)
     if not raw:
         if st.session_state.get(f"face_err_{where}"):
@@ -2635,82 +2658,117 @@ def face_button(where, label, new, main=False):
     except Exception as e:
         name = str(e).strip("'")
         st.session_state[f"face_err_{where}"] = FACE_SAY.get(name, "얼굴인식을 하지 못했어요. 다시 눌러 주세요.")
-        st.rerun()
+        st.rerun(scope="fragment" if where == "pick" else "app")
 
 def face_login(where):
-    """등록한 기기가 있으면 얼굴인식 단추를 보임"""
+    """등록한 기기가 있으면 얼굴인식 단추를 보임. 30일 자동 로그인을 고른 기기는 저절로 열림"""
     try:
-        if not GIST_TOKEN or not face_list():
-            return False
+        if not GIST_TOKEN or not (face_list() or face_box()["stay"]):
+            return ""
     except StoreError:
-        return False
-    got = face_button(where, "🙂 얼굴인식으로 열기", False, True)
+        return ""
+    got = face_button(where, "🙂 얼굴인식으로 열기" if face_list() else "", False, True)
     if got:
+        if got[0].get("stay"):
+            mark = stay_ok(got[0]["stay"])
+            if mark:
+                st.session_state["stay_h"] = mark
+                return "stay"
+            st.session_state["stay_bad"] = True  # 끝난 열쇠는 이 기기에서 지움
+            st.session_state[f"face_err_{where}"] = "자동 로그인 기간이 끝났어요. 다시 들어온 뒤 새로 골라 주세요."
+            st.rerun()
         try:
             good = face_ok(*got)
         except Exception:
             good = False
         if good:
-            return True
+            return "face"
         st.session_state[f"face_err_{where}"] = "등록된 얼굴인식과 맞지 않아요. 비밀번호로 열어 주세요."
         st.rerun()
-    return False
+    return ""
+
+def chosen_way(said, **device):
+    """고른 방법을 이 기기에 적고 창을 닫음"""
+    st.session_state.update(device=device, face_said=said, by="", stay_bad=False)
+    st.rerun()
+
+@st.dialog("이 폰에서 여는 방법")
+def way_dialog():
+    by = st.session_state.get("by")
+    now = {"face": "얼굴인식으로", "stay": "자동 로그인으로", "pw": "비밀번호로"}.get(by)
+    if now:
+        st.caption(f"지금은 {now} 들어오셨어요. 기기마다 따로 고를 수 있어요.")
+    try:
+        face_list()
+        # 전에 쓰던 자동 로그인 열쇠는 새로 고르면 못 쓰게 함
+        rest = [x for x in face_box()["stay"] if x["h"] != st.session_state.get("stay_h")]
+        got = face_button("pick", "🙂 얼굴인식", True, True, force=by == "pw")
+        st.caption("열 때마다 얼굴을 확인해요. 가장 안전하고, '패스키 사용'을 한 번 눌러야 해요.")
+        if got:
+            items = face_list()
+            if not got[0].get("have"):
+                new = face_new(*got)
+                if not new:
+                    raise ValueError
+                items = (items + [new])[-10:]
+            face_save(items, rest)
+            chosen_way("얼굴인식으로 바꿨어요. 다음부터 앱을 열면 저절로 얼굴을 확인해요.", face="1", stay=None)
+        if st.button(f"📱 {STAY_DAYS}일 자동 로그인", key="way_stay", use_container_width=True):
+            token = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
+            until = time.time() + STAY_DAYS * 86400
+            mark = hashlib.sha256(token.encode()).hexdigest()
+            face_save(None, rest + [{"h": mark, "until": until, "day": f"{dt.now(KST):%Y.%m.%d}"}])
+            st.session_state["stay_h"] = mark
+            chosen_way(f"{dt.fromtimestamp(until, KST):%m월 %d일}까지 이 폰에서는 묻지 않고 바로 열려요.", stay=token)
+        st.caption("묻지 않고 바로 열려요. 가장 편하지만, 잠금이 풀린 폰을 다른 사람이 쓰면 주식 내역이 보여요.")
+        if st.button("🔑 비밀번호로만", key="way_pw", use_container_width=True):
+            face_save(None, rest)
+            chosen_way("다음부터 이 폰에서는 비밀번호로 열어요.", face="0", stay=None)
+        st.caption("열 때마다 비밀번호를 적어요.")
+        items, stay = face_list(), face_box()["stay"]
+        if items or stay:
+            with st.expander(f"모든 기기에서 지우기 (얼굴인식 {len(items)}개, 자동 로그인 {len(stay)}개)"):
+                st.caption("폰을 잃어버렸을 때 쓰세요. 비밀번호를 바꿔도 모두 지워져요.")
+                if st.button("모두 지우기", key="way_clear", use_container_width=True):
+                    face_save([], [])
+                    chosen_way("모든 기기의 얼굴인식과 자동 로그인을 지웠어요. 이제 비밀번호로 열어요.", face="0", stay=None)
+    except StoreError as e:
+        st.error(str(e))
+    except (ValueError, KeyError, TypeError):
+        st.error("얼굴인식을 등록하지 못했어요. 다시 눌러 주세요.")
 
 @st.fragment
-def face_setup(top):
-    """얼굴인식 등록과 지우기. top이면 아직 하나도 없을 때 위쪽에 등록 단추만 보임"""
+def way_button(top):
+    """여는 방법 고르기. 아직 고른 적이 없거나 비밀번호로 들어왔으면 위쪽에도 보임"""
     if not GIST_TOKEN:
         return
-    try:
-        items = face_list()
-    except StoreError:
-        return
     if top:
-        if st.session_state.pop("face_said", None):
-            st.success("얼굴인식을 등록했어요. 다음부터는 앱을 열면 저절로 얼굴을 확인해요.")
-        if items and not st.session_state.get("by_pw"):
-            return  # 비밀번호로 들어왔을 때는 이 기기를 (다시) 등록할 수 있게 보임
-        got = face_button("top", "🙂 이 기기에 얼굴인식 다시 등록" if items else "🙂 다음부터 얼굴인식으로 열기", True)
-    else:
-        with st.expander("🙂 얼굴인식"):
-            if not items:
-                st.caption("위쪽의 '다음부터 얼굴인식으로 열기'를 누르면 등록돼요.")
-                return
-            st.caption("등록한 기기: " + ", ".join(x["day"] for x in items) + ". 얼굴은 휴대폰 안에서만 확인하고 앱으로 보내지 않아요. 비밀번호를 바꾸면 다시 등록해야 해요.")
-            got = face_button("more", "이 기기도 등록하기", True)
-            if st.button("얼굴인식 모두 지우기", key="face_clear", use_container_width=True):
-                try:
-                    face_save([])
-                except StoreError as e:
-                    st.error(str(e))
-                else:
-                    st.rerun()
-    if got:
-        where = "top" if top else "more"
+        device_write()
+        said = st.session_state.pop("face_said", None)
+        if said:
+            st.success(said)
         try:
-            new = face_new(*got)
-            if not new:
-                raise ValueError
-            face_save((items + [new])[-10:])
-            st.session_state.update(face_said=True, by_pw=False)
-        except StoreError as e:
-            st.session_state[f"face_err_{where}"] = str(e)
-        except Exception:
-            st.session_state[f"face_err_{where}"] = "얼굴인식을 등록하지 못했어요. 다시 눌러 주세요."
-        st.rerun()
+            face_list()
+        except StoreError:
+            return
+        if said or face_box()["picked"] and st.session_state.get("by") != "pw":
+            return
+    if st.button("🔐 다음부터 어떻게 열지 고르기" if top else "🔐 이 폰에서 여는 방법 바꾸기", key=f"way_open_{'top' if top else 'low'}", use_container_width=True):
+        way_dialog()
 
 def login(where):
     """비밀번호를 맞게 적었으면 True. 한 화면에서 들어가면 다른 화면도 열림"""
     if st.session_state.get("my_ok") == login_box()["round"]:
         return True
-    if face_login(where):
-        st.session_state["my_ok"] = login_box()["round"]
+    how = face_login(where)
+    if how:
+        st.session_state.update(my_ok=login_box()["round"], by=how)
         st.rerun()
     with st.form(f"{where}_login"):
         pw = st.text_input("비밀번호", type="password", autocomplete="current-password")
         go = st.form_submit_button("열기")
     if go and check_password(pw):
-        st.session_state.update(my_ok=login_box()["round"], by_pw=True)
+        st.session_state.update(my_ok=login_box()["round"], by="pw")
         st.rerun()
     return False
 
@@ -3232,14 +3290,14 @@ def my_stocks_tab():
         return
     if not login("my"):
         return
-    face_setup(True)
+    way_button(True)
     edit_stocks()
     if NOTE_URL:
         keep_note(NOTE_URL)
     if not NOTE_URL or note_box()["err"]:  # 저절로 보내므로 못 보낼 때만 복사 버튼을 보임
         copy_button()
     show_live()
-    face_setup(False)
+    way_button(False)
     change_password()
 
 MENU = ["내 주식", "실시간 조회", "BB3+MACD", "양·음선", "급등", "거래대금"]
