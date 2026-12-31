@@ -68,6 +68,8 @@ input,select,textarea{font-size:16px!important}
 
 APP_KEY = st.secrets.get("APP_KEY", "")
 APP_SECRET = st.secrets.get("APP_SECRET", "")
+# 저장된 목록을 잠그는 열쇠. 한국투자증권 키를 새로 받았을 때 옛날 APP_SECRET을 여기에 두면 저장된 것이 그대로 열림
+DATA_KEY = str(st.secrets.get("DATA_KEY", "")).strip()
 BASE_URL = "https://openapi.koreainvestment.com:9443"
 
 # ═══════════════════════════════════════════════════════════
@@ -778,11 +780,11 @@ class StoreError(Exception):
 
 def _box():
     try:
-        from cryptography.fernet import Fernet
+        from cryptography.fernet import Fernet, MultiFernet
     except ImportError:
         raise StoreError("requirements.txt도 GitHub에 올려 주세요.")
-    key = hashlib.scrypt(APP_SECRET.encode(), salt=b"glowing-spoon", n=2 ** 14, r=8, p=1, dklen=32)
-    return Fernet(base64.urlsafe_b64encode(key))
+    lock = lambda text: Fernet(base64.urlsafe_b64encode(hashlib.scrypt(text.encode(), salt=b"glowing-spoon", n=2 ** 14, r=8, p=1, dklen=32)))
+    return MultiFernet([lock(DATA_KEY), lock(APP_SECRET)]) if DATA_KEY else lock(APP_SECRET)
 
 def _github(method, path, **kw):
     try:
@@ -816,7 +818,7 @@ def load_rows():
                     try:
                         rows = json.loads(_box().decrypt(text.encode()))
                     except Exception:
-                        raise StoreError("저장된 종목을 열지 못했어요. APP_SECRET을 바꾸셨다면 '한꺼번에 넣기'로 다시 저장해 주세요.")
+                        raise StoreError("저장된 종목을 열지 못했어요. APP_SECRET을 바꾸셨다면 Secrets에 DATA_KEY 줄을 만들고 옛날 APP_SECRET 값을 넣어 주세요. 저장된 것은 지워지지 않았어요.")
                     try:
                         money = json.loads(_box().decrypt(files["money.txt"]["content"].encode())) if "money.txt" in files else {}
                     except Exception:
