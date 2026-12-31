@@ -2900,7 +2900,8 @@ US_FAMOUS = {"엔비디아": "NVDA", "애플": "AAPL", "마이크로소프트": 
              "S&P500 (VOO)": "VOO", "S&P500 (SPY)": "SPY", "S&P500 (IVV)": "IVV", "S&P500 (SPYM)": "SPYM", "나스닥100 (QQQ)": "QQQ", "나스닥100 (QQQM)": "QQQM",
              "나스닥100 3배 (TQQQ)": "TQQQ", "나스닥100 2배 (QLD)": "QLD", "배당성장 (SCHD)": "SCHD", "커버드콜 (JEPI)": "JEPI", "커버드콜 (JEPQ)": "JEPQ",
              "반도체 (SMH)": "SMH", "반도체 (SOXX)": "SOXX", "반도체 3배 (SOXL)": "SOXL", "미국 전체 (VTI)": "VTI", "전세계 (VT)": "VT", "성장주 (VUG)": "VUG",
-             "기술주 (XLK)": "XLK", "기술주 (VGT)": "VGT", "금 (GLD)": "GLD", "금 (IAU)": "IAU", "장기국채 (TLT)": "TLT", "비트코인 (IBIT)": "IBIT"}
+             "기술주 (XLK)": "XLK", "기술주 (VGT)": "VGT", "금 (GLD)": "GLD", "금 (IAU)": "IAU", "장기국채 (TLT)": "TLT", "비트코인 (IBIT)": "IBIT",
+             "스페이스X": "SPCX", "아이온큐": "IONQ", "엔비디아 2배 (NVDL)": "NVDL"}
 US_UNITS = {"원": "krw", "달러": "usd", "주": "share"}
 
 @st.cache_data(ttl=86400, show_spinner="미국 종목 목록을 받는 중...")
@@ -3087,6 +3088,7 @@ def div_rows(x):
         return x["rows"]
     real = x.get("real") or {}
     days, out = sorted(x["divs"]), [(d, None, None, v) for d, v in real.items()]
+    end = max((min(d[:6] + "31", x.get("asof") or "9") if d.endswith("00") else d for d in real), default="")
     day = lambda d: datetime.datetime.strptime(d, "%Y%m%d").date()
     weekly = any((day(b) - day(a)).days <= 10 for a, b in zip(days, days[1:]))
     for ex in days:
@@ -3096,32 +3098,102 @@ def div_rows(x):
             while not us_bank_day(pay):
                 pay += datetime.timedelta(days=1)
         pay, (a, q) = pay.strftime("%Y%m%d"), x["divs"][ex]
-        if pay > max(real, default=""):
+        if pay > end:
             out.append((pay, a, q, a * q * (1 - DIV_TAX)))
     return sorted(out, key=lambda p: p[0])
 
-def paste_dividends(items, text):
-    """붙여넣은 글에서 증권사의 실제 배당 기록을 읽어 넣음: (넣은 건수, 달러 합계, 못 넣은 종목들). 첫 줄은 증권사, 그 뒤는 '2026-12-28 CONY 0.30'"""
-    lines = [l.strip() for l in text.splitlines() if l.strip()]
-    broker, got, lost = "", {}, set()
-    for l in lines:
-        m = re.fullmatch(r"(\d{4})-(\d\d)-(\d\d)\s+([A-Z./]+)\s+\$?(\d+(?:\.\d+)?)", l)
-        if m:
-            datetime.date(int(m[1]), int(m[2]), int(m[3]))
-            got.setdefault(m[4], {})[m[1] + m[2] + m[3]] = float(m[5])
-        elif not got and not broker and not re.search(r"\d", l):
-            broker = l
-        else:
-            raise ValueError(l)
+def paste_records(items, text):
+    """붙여넣은 증권사 기록을 items에 넣음: (넣은 종목 수, 배당 건수, 배당 달러 합계, 못 넣은 종목들). 첫 줄은 증권사, 그 뒤는
+    '기준일 2026-12-30', '보유 SCHD 8.31주 42341원', '2026-12-28 CONY 0.30', 날을 모르면 '2026-12 JEPI 1.52'. 끝에 '세전'이 있으면 세금 15%를 뺌"""
+    broker, asof, hold, got, lost = "", "", {}, {}, set()
+    for l in (l.strip() for l in text.splitlines()):
+        have = re.fullmatch(r"보유\s+([A-Z./]+)\s+([\d.]+)주\s+([\d.,]+)(원|달러)", l)
+        paid = re.fullmatch(r"(\d{4})-(0[1-9]|1[0-2])(?:-(\d\d))?\s+([A-Z./]+)\s+\$?(\d+(?:\.\d+)?)(\s+세전)?", l)
+        base = re.fullmatch(r"기준일\s+(\d{4})-(\d\d)-(\d\d)", l)
+        if have:
+            hold[have[1]] = (float(have[2]), float(have[3].replace(",", "")), have[4])
+        elif paid:
+            datetime.date(int(paid[1]), int(paid[2]), int(paid[3] or 1))
+            got.setdefault(paid[4], {})[paid[1] + paid[2] + (paid[3] or "00")] = float(paid[5]) * (1 - DIV_TAX if paid[6] else 1)
+        elif base:
+            asof = datetime.date(int(base[1]), int(base[2]), int(base[3])).strftime("%Y%m%d")
+        elif l and not broker and not hold and not got and not re.search(r"\d", l):
+            broker = split_acc(l)[0]
+        elif l:
+            raise ValueError(f"이 줄을 읽지 못했어요: {l}")
+    mine = lambda sym: next((x for x in items if x["sym"] == sym and (not broker or split_acc(x["acc"])[0] == broker)), None)
+    if hold:
+        if not broker or not asof:
+            raise ValueError("증권사 이름과 기준일이 있어야 해요.")
+        try:
+            codes = load_us_codes()
+        except Exception:
+            raise ValueError("미국 종목 목록을 받지 못했어요. 잠시 뒤 다시 해 주세요.")
+        lost = {s for s in hold if s not in codes}
+        fx, client = 1.0, get_kis_client()
+        if any(v[2] == "원" for s, v in hold.items() if s not in lost):
+            ready = client.authenticate()
+            fx = next((p["fx"] for p in (client.get_price(f"US:{codes[s][0]}:{s}") for s in hold if s not in lost and ready) if p and p.get("fx")), 0)
+            if not fx:
+                raise ValueError("환율을 받지 못했어요. 잠시 뒤 다시 해 주세요.")
+        nice = {v: re.sub(r"\s*\([A-Z]+\)$", "", k) for k, v in US_FAMOUS.items()}
+        early = (datetime.datetime.strptime(asof, "%Y%m%d") - datetime.timedelta(days=30)).strftime("%Y%m%d")
+        for sym, (qty, avg, unit) in hold.items():
+            if sym in lost:
+                continue
+            x = mine(sym)
+            if not x:
+                x = {"sym": sym, "exch": codes[sym][0], "name": nice.get(sym) or codes[sym][1], "acc": join_acc(broker, "일반"), "amount": 0.0, "kind": "krw", "on": False,
+                     "dfrom": early, "dbase": 0.0, "divs": {}}
+                items.append(x)
+            # back: 배당 시작일을 이미 정함, fresh: 모으기를 켤 때 기준일 다음 날부터 더함
+            x.update(qty=qty, cost=qty * (avg / fx if unit == "원" else avg), since=asof, asof=asof, back=1, fresh=1)
     count, total = 0, 0.0
     for sym, days in got.items():
-        x = next((x for x in items if x["sym"] == sym and (not broker or flat(split_acc(x["acc"])[0]) == flat(broker))), None)
+        x = mine(sym)
         if not x:
             lost.add(sym)
             continue
         x["real"] = {**(x.get("real") or {}), **days}
+        if asof:
+            x["asof"] = asof
         count, total = count + len(days), total + sum(days.values())
-    return count, total, sorted(lost)
+    return len([s for s in hold if s not in lost]), count, total, sorted(lost)
+
+def plan_form(items, no):
+    """종목마다 매일 모으는 금액을 한 화면에서 고름"""
+    brokers = sorted({split_acc(x["acc"])[0] or "증권사 미기재" for x in items})
+    last = split_acc(st.session_state.get("us_acc", ""))[0]
+    pick = st.pills("증권사", brokers, default=last if last in brokers else brokers[0], key=f"pf_b_{no}") or brokers[0]
+    every = st.pills("모든 종목을 한 번에", ["1,000원", "2,000원", "3,000원"], key=f"pf_all_{no}_{pick}")
+    now = grown_us(items)[0]
+    with st.form(f"pf_{no}_{pick}_{every}", border=False):
+        chosen = {}
+        for i, x in enumerate(items):
+            if (split_acc(x["acc"])[0] or "증권사 미기재") != pick:
+                continue
+            live, options = x["on"] and x["amount"], ["안 함", "1,000원", "2,000원", "3,000원"]
+            old = "안 함" if not live else f"{x['amount']:,.0f}원" if x["kind"] == "krw" else plan_text(x)
+            if old not in options:
+                options.append(old)
+            got = st.pills(f"{us_title(x)[0]} ({qty_text(round(now[i]['qty'], 4))}주)", options, default=every or old, key=f"pf_{no}_{pick}_{every}_{i}")
+            if got and got != old:
+                chosen[i] = 0 if got == "안 함" else float(got.replace(",", "").rstrip("원"))
+        go = st.form_submit_button("모으는 금액 저장", type="primary", use_container_width=True)
+    st.caption("고른 금액만큼 미국 장이 열린 날마다 그날 가격으로 샀다고 보고 수량을 저절로 더해요. 다른 금액은 '고치기'에서 적을 수 있어요.")
+    if go and not chosen:
+        st.info("바뀐 금액이 없어요.")
+    elif go:
+        for i, amount in chosen.items():
+            x, g = items[i], now[i]
+            live = x["on"] and x["amount"]
+            x = {**x, "qty": g["qty"], "cost": g["cost"], "since": g["last"] if live or x.get("fresh") else us_day(True), "on": amount > 0}
+            if amount:
+                x.update(amount=amount, kind="krw")
+                x.pop("fresh", None)
+            items[i] = x
+        day = sum(x["amount"] for x in items if x["on"] and x["kind"] == "krw" and (split_acc(x["acc"])[0] or "증권사 미기재") == pick)
+        store_us(items, f"{pick}에서 매일 {day:,.0f}원씩 모으는 것으로 저장했어요.")
 
 def div_net(x, month=None):
     """받은 배당(달러, 세금 뺀 것). month가 있으면 그 달만. 아직 안 들어온 것은 빼고 셈"""
@@ -3139,7 +3211,9 @@ def div_start(saved):
     return bool(todo)
 
 def us_title(x):
-    """영어로 긴 이름은 티커를 앞에"""
+    """영어로 긴 이름과 '커버드콜'처럼 여럿이 같이 쓰는 이름은 티커를 앞에"""
+    if f"{x['name']} ({x['sym']})" in US_FAMOUS:
+        return x["sym"], x["name"]
     if len(x["name"]) > 16 and x["name"].isascii():
         return x["sym"], x["name"].title()[:26] + ("…" if len(x["name"]) > 26 else "")
     return x["name"], x["sym"]
@@ -3202,7 +3276,9 @@ def edit_us():
             st.error(str(e))
             return
         no = st.session_state.get("us_no", 0)
-        what = st.radio("할 일", ["추가", "고치기", "배당"], horizontal=True, label_visibility="collapsed", key="us_what") if items else "추가"
+        if st.session_state.get("us_next"):
+            st.session_state["us_what"] = st.session_state.pop("us_next")
+        what = st.radio("할 일", ["추가", "고치기", "모으기", "배당"], horizontal=True, label_visibility="collapsed", key="us_what") if items else "추가"
         if what == "추가":
             used = [f"{x['name']} · {x['sym']}" for x in items]
             options = list(dict.fromkeys(used + [f"{k} · {v}" for k, v in US_FAMOUS.items()]))
@@ -3248,21 +3324,26 @@ def edit_us():
                     x["cost"] = x["qty"] * us_avg(avg, us_code(x)) if qty else 0.0
                     st.session_state["us_acc"] = acc  # 다음 추가 때 같은 계좌가 골라져 있게
                     store_us(items + [x], f"{acc}에 {name}을(를) 추가했어요. {plan_text(x)}")
+        elif what == "모으기":
+            plan_form(items, no)
         elif what == "배당":
             with st.form(f"us_real_{no}", border=False):
-                text = st.text_area("실제 배당 기록 붙여넣기", placeholder="토스증권\n2026-12-28 CONY 0.30", height=120, key=f"us_paste_{no}")
-                if st.form_submit_button("붙여넣은 배당 저장", type="primary", use_container_width=True):
+                text = st.text_area("증권사 기록 붙여넣기 (종목, 배당)", placeholder="토스증권\n2026-12-28 CONY 0.30", height=120, key=f"us_paste_{no}")
+                if st.form_submit_button("붙여넣은 기록 저장", type="primary", use_container_width=True):
                     try:
-                        count, total, lost = paste_dividends(items, text)
+                        kinds, count, total, lost = paste_records(items, text)
                     except ValueError as e:
-                        st.error(f"이 줄을 읽지 못했어요: {e}")
+                        st.error(str(e))
                     else:
-                        gone = f" 등록되지 않은 종목은 못 넣었어요: {', '.join(lost)}." if lost else ""
-                        if count:
-                            store_us(items, f"실제 배당 {count}건, ${total:,.2f}를 넣었어요.{gone}")
+                        gone = f" 못 넣은 종목: {', '.join(lost)}." if lost else ""
+                        if kinds:
+                            st.session_state.update(us_next="모으기", us_acc=text.strip().splitlines()[0])
+                        if kinds or count:
+                            store_us(items, (f"{kinds}종목을 등록했어요. " if kinds else "") + (f"실제 배당 {count}건, 세후 ${total:,.2f}를 넣었어요." if count else "")
+                                     + gone + (" 이제 아래에서 모으는 금액을 골라 주세요." if kinds else ""))
                         else:
-                            st.error("넣을 배당을 찾지 못했어요." + gone)
-            st.caption("붙여넣은 기록의 마지막 날까지는 그 금액을 쓰고, 그 뒤 배당은 저절로 더해요. 같은 것을 두 번 넣어도 겹치지 않아요.")
+                            st.error("넣을 내용을 찾지 못했어요." + gone)
+            st.caption("붙여넣은 배당은 그 금액을 쓰고, 그 뒤 배당은 저절로 더해요. 같은 것을 두 번 넣어도 겹치지 않아요.")
             st.divider()
             st.caption("배당금은 저절로 찾아서 더해요. 지난 배당도 넣으려면 가지고 있던 기간을 고르세요. 지금 수량으로 어림해 더해요. "
                        "증권사 앱에 받은 배당금 합계가 나오면 기간은 그대로 두고 아래 칸에 달러로 적는 게 더 정확해요.")
@@ -3309,9 +3390,10 @@ def edit_us():
                 else:
                     new = {**old, "amount": float(amount), "kind": US_UNITS[unit], "on": bool(on and amount), "acc": join_acc(broker, account),
                            "qty": x["qty"], "cost": x["cost"], "since": x["last"]}
+                    new.pop("fresh", None)
                     if changed:
                         new.update(qty=float(qty), cost=qty * us_avg(avg, us_code(x)) if avg != avg0 else qty * avg0, since=us_day(True))
-                    elif not (old["on"] and old["amount"]):
+                    elif not (old["on"] and old["amount"]) and not old.get("fresh"):
                         new["since"] = us_day(True)  # 쉬던 날은 모으지 않은 것으로
                     store_us(items[:i] + [new] + items[i + 1:], f"{x['name']}을(를) 고쳤어요.")
         if st.session_state.get("us_undo") is not None and st.button("방금 바꾼 것 되돌리기", key="us_undo_go"):
@@ -3417,7 +3499,7 @@ def show_us():
                 last = came[-1] if came else None
                 paid_line = (f"<div style='flex-basis:100%;display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 10px;font-size:14px'><span><span style='opacity:.65'>누적 배당</span> <b style='color:#b98a2f'>{div_net(x) * fx:,.0f}원</b>"
                              + (f" <span style='opacity:.65'>{len({p[0] for p in came})}번</span>" if came else "") + "</span>"
-                             + (f"<span style='opacity:.65'>{int(last[0][4:6])}/{int(last[0][6:])} {f'주당 ${last[1]:.3f}' if last[1] else f'${last[3]:.2f}'}</span>" if last else "") + "</div>")
+                             + (f"<span style='opacity:.65'>{int(last[0][4:6])}{'월' if last[0].endswith('00') else f'/{int(last[0][6:])}'} {f'주당 ${last[1]:.3f}' if last[1] else f'${last[3]:.2f}'}</span>" if last else "") + "</div>")
             if x["p"]:
                 p, v = x["p"], x["qty"] * x["p"]["price"] * fx
                 g = v - x["cost"] * fx
@@ -3455,7 +3537,7 @@ def show_us():
         st.markdown("".join(line.format(f"{m[:4]}년 {int(m[4:])}월", f"{v * fx:,.0f}원 <span style='opacity:.6;font-weight:400'>${v:,.2f}</span>") for m, v in months.items()), unsafe_allow_html=True)
         if log:
             st.caption("날짜별 배당 (세후). 매주 주는 종목은 들어오는 날, 다른 종목은 배당락일이에요")
-            st.markdown("".join(line.format(f"{int(d[4:6])}/{int(d[6:])}{' <i>예정</i>' if d > now else ''} <b>{html.escape(n)}</b> <span style='opacity:.6'>{html.escape(b)}, {how}</span>", f"${net:,.2f}")
+            st.markdown("".join(line.format(f"{int(d[4:6])}{'월' if d.endswith('00') else f'/{int(d[6:])}'}{' <i>예정</i>' if d > now else ''} <b>{html.escape(n)}</b> <span style='opacity:.6'>{html.escape(b)}, {how}</span>", f"${net:,.2f}")
                                 for d, n, b, how, net in log[:40]), unsafe_allow_html=True)
     miss = [x["name"] for x in items if not x["p"]]
     st.caption(f"{dt.fromtimestamp(got, KST):%m월 %d일 %H:%M:%S} 기준, 환율 {fx:,.1f}원. 모은 수량은 미국 장이 끝난 날마다 그날 가격으로 어림해 더한 것이라 증권사 앱과 조금 다를 수 있어요. "
