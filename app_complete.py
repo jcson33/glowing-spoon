@@ -2592,19 +2592,23 @@ const W=parent,D=W.document,NEW=__NEW__,CH='__CH__',IDS=__IDS__,WH='__WH__';
 const un=t=>Uint8Array.from(atob(t.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0)),en=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 function send(o){const i=D.querySelector('[class*="st-key-face_in_'+WH+'"] input');if(!i)return;Object.getOwnPropertyDescriptor(W.HTMLInputElement.prototype,'value').set.call(i,JSON.stringify(o));i.dispatchEvent(new W.Event('input',{bubbles:true}));
   setTimeout(()=>{for(const t of ['keydown','keypress','keyup'])i.dispatchEvent(new W.KeyboardEvent(t,{key:'Enter',code:'Enter',keyCode:13,which:13,charCode:13,bubbles:true}));i.dispatchEvent(new W.FocusEvent('focusout',{bubbles:true}))},80)}
-let busy=false;
-function go(e){e.preventDefault();e.stopImmediatePropagation();if(busy)return;if(!W.PublicKeyCredential||!W.navigator.credentials){send({ch:CH,err:'none'});return}busy=true;
-  const ids=IDS.map(x=>({type:'public-key',id:un(x)})),p=NEW?W.navigator.credentials.create({publicKey:{challenge:un(CH),rp:{name:'내 주식'},user:{id:W.crypto.getRandomValues(new Uint8Array(16)),name:'내 주식',displayName:'내 주식'},pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],authenticatorSelection:{authenticatorAttachment:'platform',residentKey:'preferred',userVerification:'required'},excludeCredentials:ids,attestation:'none',timeout:90000}})
-    :W.navigator.credentials.get({publicKey:{challenge:un(CH),allowCredentials:ids,userVerification:'required',timeout:90000}});
-  p.then(c=>{const r=c.response;send(NEW?{ch:CH,id:en(c.rawId),client:en(r.clientDataJSON),auth:en(r.getAuthenticatorData()),key:en(r.getPublicKey())}:{ch:CH,id:en(c.rawId),client:en(r.clientDataJSON),auth:en(r.authenticatorData),sign:en(r.signature)})}).catch(x=>send({ch:CH,err:x.name||'x'})).finally(()=>busy=false)}
+let busy=false,stop=null,turn=0;
+const mark=()=>{try{W.localStorage.setItem('face','1');W.__faceStop=false}catch(x){}};
+function go(e){const self=!e;if(e){e.preventDefault();e.stopImmediatePropagation()}if(busy){if(self||!stop)return;stop.abort()}if(!W.PublicKeyCredential||!W.navigator.credentials){if(!self)send({ch:CH,err:'none'});return}busy=true;const my=++turn;stop=self?new W.AbortController():null;
+  const ids=IDS.map(x=>({type:'public-key',id:un(x)})),p=NEW?W.navigator.credentials.create({publicKey:{challenge:un(CH),rp:{name:'내 주식'},user:{id:W.crypto.getRandomValues(new Uint8Array(16)),name:'내 주식',displayName:'내 주식'},pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],authenticatorSelection:{authenticatorAttachment:'platform',residentKey:'preferred',userVerification:'required'},attestation:'none',timeout:90000}})
+    :W.navigator.credentials.get({...(stop?{signal:stop.signal}:{}),publicKey:{challenge:un(CH),allowCredentials:ids,userVerification:'required',timeout:90000}});
+  p.then(c=>{mark();const r=c.response;send(NEW?{ch:CH,id:en(c.rawId),client:en(r.clientDataJSON),auth:en(r.getAuthenticatorData()),key:en(r.getPublicKey())}:{ch:CH,id:en(c.rawId),client:en(r.clientDataJSON),auth:en(r.authenticatorData),sign:en(r.signature)})}).catch(x=>{if(self)W.__faceStop=true;else send({ch:CH,err:x.name||'x'})}).finally(()=>{if(my===turn){busy=false;stop=null}})}
 // 화면이 새로 그려지면 단추도 바뀌므로 계속 이어 붙임
 function bind(){const b=D.querySelector('[class*="st-key-face_go_'+WH+'"] button');if(b&&b.__face!==go){if(b.__face)b.removeEventListener('click',b.__face,true);b.__face=go;b.addEventListener('click',go,true)}}
-bind();setInterval(bind,250);
+// 이 기기에서 등록했거나 써 본 적이 있으면 화면이 열릴 때 저절로 한 번 물어봄
+let asked=NEW;
+function self(){if(asked||W.__faceStop||D.visibilityState!=='visible')return;const b=D.querySelector('[class*="st-key-face_go_'+WH+'"] button');if(!b||!b.offsetParent)return;let mine=false;try{mine=W.localStorage.getItem('face')==='1'}catch(x){}asked=true;if(mine)go()}
+bind();setInterval(()=>{bind();self()},250);
 </script>"""
 
 FACE_SAY = {"none": "이 창에서는 얼굴인식을 쓸 수 없어요. 아래쪽 나침반 모양을 눌러 사파리에서 열어 주세요.",
-            "NotAllowedError": "얼굴인식이 취소됐거나, 이 기기에는 아직 등록하지 않았어요.",
-            "InvalidStateError": "이 기기는 이미 등록되어 있어요."}
+            "NotAllowedError": "얼굴인식이 안 됐어요. 비밀번호로 연 다음, 위쪽 단추로 다시 등록할 수 있어요.",
+            "InvalidStateError": "얼굴인식을 하지 못했어요. 다시 눌러 주세요."}
 
 def face_button(where, label, new, main=False):
     """얼굴인식 단추. 휴대폰이 답을 보내오면 그 답을, 아니면 None. 문제(challenge)는 한 번만 씀"""
@@ -2663,10 +2667,10 @@ def face_setup(top):
         return
     if top:
         if st.session_state.pop("face_said", None):
-            st.success("얼굴인식을 등록했어요. 다음부터 '얼굴인식으로 열기'를 누르면 돼요.")
-        if items:
-            return
-        got = face_button("top", "🙂 다음부터 얼굴인식으로 열기", True)
+            st.success("얼굴인식을 등록했어요. 다음부터는 앱을 열면 저절로 얼굴을 확인해요.")
+        if items and not st.session_state.get("by_pw"):
+            return  # 비밀번호로 들어왔을 때는 이 기기를 (다시) 등록할 수 있게 보임
+        got = face_button("top", "🙂 이 기기에 얼굴인식 다시 등록" if items else "🙂 다음부터 얼굴인식으로 열기", True)
     else:
         with st.expander("🙂 얼굴인식"):
             if not items:
@@ -2687,8 +2691,8 @@ def face_setup(top):
             new = face_new(*got)
             if not new:
                 raise ValueError
-            face_save(items + [new])
-            st.session_state["face_said"] = True
+            face_save((items + [new])[-10:])
+            st.session_state.update(face_said=True, by_pw=False)
         except StoreError as e:
             st.session_state[f"face_err_{where}"] = str(e)
         except Exception:
@@ -2706,7 +2710,7 @@ def login(where):
         pw = st.text_input("비밀번호", type="password", autocomplete="current-password")
         go = st.form_submit_button("열기")
     if go and check_password(pw):
-        st.session_state["my_ok"] = login_box()["round"]
+        st.session_state.update(my_ok=login_box()["round"], by_pw=True)
         st.rerun()
     return False
 
