@@ -1763,6 +1763,9 @@ def draw_chart(row, where="my", token=""):
     df, sig = chart_data(row["code"])
     if df is None:
         st.info("차트를 불러오지 못했어요. 잠시 뒤 종목을 다시 눌러 주세요.")
+        if token:  # 돌려보기 중이면 이 종목은 건너뜀
+            with keyed("face_js_skip"):
+                frame("<script>try{const h=JSON.parse(sessionStorage.getItem('solo')||'[]');if(h[0]==='" + token + "'&&h[4])setTimeout(()=>{const b=parent.document.querySelector('[class*=\"st-key-solo_next\"] button');b&&b.click()},3000)}catch(x){}</script>", 1)
         return
     usd = ":" in row["code"]  # 미국 종목은 달러로
     money = lambda v: f"${v:,.2f}" if usd else f"{v:,.0f}원"
@@ -1785,16 +1788,22 @@ CHART_PAGE = r"""<!doctype html><meta charset="utf-8"><meta name="viewport" cont
 <style>html,body{overflow:hidden;overscroll-behavior:none;touch-action:pan-y}body{margin:0;font:13px "Source Sans","Noto Sans KR",sans-serif;-webkit-user-select:none;user-select:none}
 .b{display:flex;gap:6px;height:42px;align-items:flex-start}.b div{display:flex;margin-left:auto;border:1px solid var(--l);border-radius:9px;overflow:hidden}
 select,button{height:34px;background:none;color:var(--i);font-size:16px;font-weight:600;font-family:inherit;cursor:pointer}select{border:1px solid var(--l);border-radius:9px;padding:0 6px;max-width:92px}select option{color:#15171a;background:#fff}
-button{border:0;padding:0 11px;font-size:14px;color:var(--s)}button.on{background:var(--g);color:var(--w)}select:focus-visible,button:focus-visible{outline:2px solid var(--g);outline-offset:-2px}
+button{border:0;padding:0 11px;font-size:14px;color:var(--s)}button.on{background:var(--g);color:var(--w)}#a{border:1px solid var(--l);border-radius:9px;padding:0 9px;color:var(--i);white-space:nowrap}#a.on{background:var(--g);color:var(--w);border-color:var(--g)}@media(max-width:345px){.b{gap:4px}select{max-width:62px;padding:0 1px}button{padding:0 6px;font-size:13px}#a{padding:0 5px}}select:focus-visible,button:focus-visible{outline:2px solid var(--g);outline-offset:-2px}
 #t{height:38px;line-height:18px;color:var(--s);font-size:12px;overflow:hidden;white-space:nowrap}#t b{color:var(--i);font-size:15px}#z{color:var(--s);font-size:10px;text-align:right;opacity:.7}
 #w{position:relative}#c{height:calc(100vh - 98px);min-height:270px;touch-action:pan-y}.n{position:absolute;left:4px;z-index:3;pointer-events:none;font-size:12px;font-weight:700;white-space:nowrap;line-height:16px}.n span{margin-right:7px}#m{color:var(--s);padding:20px 4px}</style>
-<div class="b"><select id="u" aria-label="봉 종류"><option value="d">일봉</option><option value="w">주봉</option><option value="m">월봉</option><option value="n">3분</option><option value="q">15분</option><option value="h">60분</option></select><select id="r" aria-label="보는 기간"></select><div id="k"><button data-k="b">BB3</button><button data-k="y">양·음선</button></div></div>
+<div class="b"><select id="u" aria-label="봉 종류"><option value="d">일봉</option><option value="w">주봉</option><option value="m">월봉</option><option value="n">3분</option><option value="q">15분</option><option value="h">60분</option></select><select id="r" aria-label="보는 기간"></select><button id="a" hidden></button><div id="k"><button data-k="b">BB3</button><button data-k="y">양·음선</button></div></div>
 <div id="t"></div><div id="w"><div id="c"></div><div class="n" id="n0"></div><div class="n" id="n1"></div><div class="n" id="n2"></div><div class="n" id="n3"></div></div><div id="z">차트 도구: TradingView Lightweight Charts™</div>
 <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.0.8/dist/lightweight-charts.standalone.production.js" integrity="sha384-8J8e9bGIwf7e9BLO5rwf4zJwNRKcypGnvuGzORD/t4TrFA1gWbl3Hsi/RvyWwBKl" crossorigin="anonymous"></script>
 <script>
 const KEY='__KEY__',AVG=__AVG__,DEC=__DEC__,L=window.LightweightCharts,$=i=>document.getElementById(i),P=parent.document,RED='#e5383b',BLUE='#2f7bf6',YANG='#ff3b3b',EUM='#4a78f0',MAC='#f97316',SIG='#a24bd0',GOLD='#d99a1c';
 const fmt=v=>v.toLocaleString('ko-KR',{minimumFractionDigits:DEC,maximumFractionDigits:DEC}),iso=d=>`20${d.slice(0,2)}-${d.slice(2,4)}-${d.slice(4,6)}`;
-const TOK='__TOK__';let mode='__MODE__',ups=[],gold=[],dead=[],cuts=[],unit='d',raw=[],mins=[],quarter=[],bars=[],by={},seen='',chart,S={},range=120,held=120,dark=null,old=0;
+const TOK='__TOK__';
+// 3초 돌려보기: 차트가 다 그려지고 3초가 지나면 '다음' 단추를 대신 누름. 다음 차트에서도 이어짐
+let auto=false,ticking=0,lock=null;const nextB=()=>P.querySelector('[class*="st-key-solo_next"] button');
+async function awake(on){try{if(on&&!lock){lock=1;lock=await navigator.wakeLock.request('screen')}else if(!on&&lock&&lock.release){lock.release();lock=null}}catch(x){lock=null}}
+function tick(){clearTimeout(ticking);if(auto)ticking=setTimeout(()=>{const b=nextB();if(auto&&b)b.click()},3000)}
+function setAuto(v){auto=v;clearTimeout(ticking);const b=$('a');b.hidden=!nextB();b.classList.toggle('on',v);b.textContent=v?'■ 멈춤':'▶ 3초';b.setAttribute('aria-label',v?'돌려보기 멈춤':'3초마다 다음 차트로 돌려보기');awake(v);mark();if(v&&bars.length)tick()}
+let mode='__MODE__',ups=[],gold=[],dead=[],cuts=[],unit='d',raw=[],mins=[],quarter=[],bars=[],by={},seen='',chart,S={},range=120,held=120,dark=null,old=0;
 const read=c=>{const e=[...P.querySelectorAll('.'+c+KEY)].pop();return e?e.textContent.trim():''};
 const parse=t=>t.split(';').filter(Boolean).map(x=>{const [d,o,h,l,c,v]=x.split(',');return {time:d.length>6?Date.UTC(2000+ +d.slice(0,2),d.slice(2,4)-1,+d.slice(4,6),+d.slice(6,8),+d.slice(8,10))/1000:iso(d),open:+o,high:+h,low:+l,close:+c,v:+v}});
 const day=()=>'nqh'.includes(unit),group=()=>{if(unit==='n')return mins;if(unit==='q')return quarter;if(unit==='h'){const o=[];let k=-1;for(const b of quarter){const q=Math.floor(b.time/3600);if(q!==k){k=q;o.push({...b,time:q*3600})}else{const a=o[o.length-1];a.high=Math.max(a.high,b.high);a.low=Math.min(a.low,b.low);a.close=b.close;a.v+=b.v}}return o}if(unit==='d')return raw;const out=[];let k='';for(const b of raw){const d=new Date(b.time+'T00:00:00Z'),q=unit==='m'?b.time.slice(0,7):Math.floor((d/864e5+3)/7)+'';
@@ -1831,10 +1840,10 @@ function theme(){let e=P.querySelector('.stApp')||P.body,m=getComputedStyle(e).b
 function draw(){S.k.setData(bars.map(b=>({time:b.time,open:b.open,high:b.high,low:b.low,close:b.close})));for(const k of ['up','mid','lo','m5'])S[k].setData(mode==='y'?[]:pts(k));if(S.macd)for(const k of ['macd','sig'])S[k].setData(pts(k));S.y.setData(mode==='y'?pts('y'):[]);S.e.setData(mode==='y'?pts('e').concat(ahead()):[]);if(S.wr){for(const k of ['wr','dal','ryeo'])S[k].setData(pts(k));S.w1.setData(pts('wr'));S.w2.setData(pts('wr'));S.d1.setData(pts('dal'));S.d2.setData(pts('dal'))}key();
   S.h&&S.h.setData(bars.map(b=>b.macd==null?{time:b.time}:{time:b.time,value:b.macd-b.sig,color:(b.macd>=b.sig?RED:BLUE)+'bb'}));legend()}
 function show(){const n=bars.length,w=unit==='w'?5:unit==='m'?21:1,k=range>0?Math.max(12,Math.round(range/w)):n;if(!n)return;chart.timeScale().setVisibleLogicalRange({from:n-Math.min(k,n)-.5,to:n+(mode==='y'&&n>=52?25:1)})}
-function mark(){const l=RN[unit]||RN.d;$('r').innerHTML=(range<0?'<option value="-1">직접</option>':'')+l.map(([v,t])=>`<option value="${v}">${t}</option>`).join('');$('u').value=unit;$('r').value=range;if(TOK)try{if(range>=0)held=range;sessionStorage.setItem('solo',JSON.stringify([TOK,mode,unit,held]))}catch(x){}}
+function mark(){const l=RN[unit]||RN.d;$('r').innerHTML=(range<0?'<option value="-1">직접</option>':'')+l.map(([v,t])=>`<option value="${v}">${t}</option>`).join('');$('u').value=unit;$('r').value=range;if(TOK)try{if(range>=0)held=range;sessionStorage.setItem('solo',JSON.stringify([TOK,mode,unit,held,auto]))}catch(x){}}
 function pull(){theme();const h=read('ch'),n=read('cn'),q=read('cm'),z=read('cq'),x=h.length+'|'+q+'|'+z+'|'+n;if(!n||x===seen)return;const first=!seen;seen=x;const m=new Map();for(const b of parse(h))m.set(b.time,b);for(const b of parse(n))m.set(b.time,b);
   const v=first||!bars.length?null:chart.timeScale().getVisibleLogicalRange(),was=bars.length,head=was?bars[0].time:0;raw=[...m.values()].sort((a,b)=>a.time<b.time?-1:1);mins=parse(q);quarter=parse(z);calc();draw();
-  if(!v||range===0)show();else{const pre=Math.max(0,bars.findIndex(b=>b.time>=head)),d=v.to>=was-1?bars.length-was:pre;if(d)chart.timeScale().setVisibleLogicalRange({from:v.from+d,to:v.to+d})}}
+  if(first&&auto)tick();if(!v||range===0)show();else{const pre=Math.max(0,bars.findIndex(b=>b.time>=head)),d=v.to>=was-1?bars.length-was:pre;if(d)chart.timeScale().setVisibleLogicalRange({from:v.from+d,to:v.to+d})}}
 if(!L)$('c').innerHTML='<p id="m">차트를 불러오지 못했어요. 인터넷을 확인하고 종목을 다시 눌러 주세요.</p>';
 else{
 // 양·음선에서는 MACD 칸을 빼므로 보기를 바꾸면 차트를 새로 만듦
@@ -1870,12 +1879,13 @@ function build(){if(chart)chart.remove();S={};const Y=mode==='y';chart=L.createC
   chart.subscribeCrosshairMove(e=>legend(e.time&&by[typeof e.time==='object'?`${e.time.year}-${String(e.time.month).padStart(2,0)}-${String(e.time.day).padStart(2,0)}`:e.time]));
   dark=null;theme();chart.applyOptions({timeScale:{timeVisible:day()}})}
   if(!mode)try{mode=localStorage.getItem('mode2')||'y'}catch(x){mode='y'}
-  mode=mode||'b';if(TOK)try{const h=JSON.parse(sessionStorage.getItem('solo')||'[]');if(h[0]===TOK){mode=h[1];unit=h[2];range=held=h[3]}}catch(x){}
+  mode=mode||'b';if(TOK)try{const h=JSON.parse(sessionStorage.getItem('solo')||'[]');if(h[0]===TOK){mode=h[1];unit=h[2];range=held=h[3];auto=!!h[4]}}catch(x){}
   build();new ResizeObserver(place).observe($('c'));$('c').addEventListener('pointermove',()=>requestAnimationFrame(place));
   $('u').onchange=e=>{const b=e.target.value;if(b&&b!==unit){const o=day();unit=b;if(day())range={n:130,q:132,h:0}[b];else if(o)range=b==='d'?120:750;else if(b!=='d'&&(range<=120&&range!==0))range=750;else if(range<0)range=120;chart.applyOptions({timeScale:{timeVisible:day()}});calc();draw();show();mark()}};
   $('k').onclick=e=>{const m=e.target.dataset.k;if(m&&m!==mode){mode=m;try{localStorage.setItem('mode2',m)}catch(x){}const keep=range<0?chart.timeScale().getVisibleLogicalRange():null;build();draw();if(keep)chart.timeScale().setVisibleLogicalRange(keep);else show();mark()}};
   $('r').onchange=e=>{range=+e.target.value;if(range>=0)show();mark()};
   $('c').addEventListener('pointerdown',()=>{if(range!==-1){range=-1;mark()}});$('c').addEventListener('wheel',()=>{if(range!==-1){range=-1;mark()}},{passive:true});
+  $('a').onclick=()=>setAuto(!auto);$('c').addEventListener('pointerdown',()=>{if(auto)setAuto(false)});setAuto(auto);addEventListener('pagehide',()=>awake(false));setTimeout(()=>{$('a').hidden=!nextB();if(auto&&!bars.length)tick()},4000);
   key();mark();pull();setInterval(pull,700)}
 </script>
 """
@@ -1939,7 +1949,8 @@ def solo_view():
         solo_head(x)
         draw_chart(x, solo["where"], solo["id"])
     if len(items) > 1:  # 다음 차트를 미리 받아 둠
-        threading.Thread(target=chart_data, args=(items[(at + 1) % len(items)]["code"],), daemon=True).start()
+        code = items[(at + 1) % len(items)]["code"]
+        threading.Thread(target=lambda: (chart_data(code), past_days(code)), daemon=True).start()
 
 def trade_amount(x):
     """거래대금. 미국 종목은 달러로"""
