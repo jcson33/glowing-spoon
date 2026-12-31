@@ -29,7 +29,7 @@ st.set_page_config(
 
 # 폰에서 종목이 첫 화면에 보이도록 위쪽을 줄임
 st.markdown("""<style>
-[data-testid="stMainBlockContainer"],.block-container{padding:3.4rem 1rem 5rem;max-width:900px}
+[data-testid="stMainBlockContainer"],.block-container{padding:3.4rem 1rem 7rem;max-width:900px}
 [data-testid="stElementToolbar"]:has(+ * .vega-embed),[class*="st-key-chart_"] [data-testid="stElementToolbar"]{display:none}
 [class*="st-key-chart_"]{gap:.2rem}
 [data-stale="true"],[data-stale="true"] *{transition:none!important}
@@ -38,10 +38,12 @@ st.markdown("""<style>
 [class*="st-key-card_"] [data-testid="stElementContainer"]:has(.stButton),[class*="st-key-card_"] .stElementContainer:has(.stButton){position:absolute!important;inset:0;z-index:2;width:100%!important;height:100%}
 [class*="st-key-card_"] .stButton,[class*="st-key-card_"] .stButton>*{height:100%;width:100%}
 [class*="st-key-card_"] .stButton button{height:100%;width:100%;opacity:0;cursor:pointer}
-.st-key-home_link{height:34px!important;align-items:flex-end}.st-key-home_link>*,.st-key-home_link [data-testid=stElementContainer]{width:auto!important}
+[data-testid="stLayoutWrapper"]:has(>.st-key-home_link){height:0!important;margin-bottom:-1rem;overflow:visible}
+.st-key-home_link{position:fixed!important;left:16px;bottom:16px;z-index:90;width:auto!important}.st-key-home_link>*,.st-key-home_link [data-testid=stElementContainer]{width:auto!important}
+.st-key-home_link a{min-height:52px!important;padding:0 22px 0 18px!important;border-radius:26px!important;border:1px solid #dcdcd7!important;background:#fff!important;box-shadow:0 4px 14px rgb(0 0 0/.18)}.st-key-home_link a p{font-size:17px!important;font-weight:700;color:#8a6a2c}
 [data-testid="stLayoutWrapper"]:has(>.st-key-shot_box){height:0!important;margin-bottom:-1rem;overflow:visible;z-index:5;pointer-events:none}
 .st-key-shot_box{height:34px!important;align-items:flex-end}.st-key-shot_box>*,.st-key-shot_box [data-testid=stElementContainer]{width:auto!important}
-.st-key-home_link a,.st-key-shot_box button{min-height:34px;padding:2px 12px;pointer-events:auto;white-space:nowrap}
+.st-key-shot_box button{min-height:34px;padding:2px 12px;pointer-events:auto;white-space:nowrap}
 [class*="st-key-card_sum"]{border-top:0!important}
 [class*="st-key-menu_"] button{border:0!important;background:none!important;padding:4px 8px!important;min-height:36px;border-radius:0!important}
 [class*="st-key-menu_"] button p{font-size:15px;opacity:.65}[class*="st-key-menu_"] button:is([data-testid*="Active"],[aria-checked=true]){border-bottom:2px solid #c9a866!important}[class*="st-key-menu_"] button:is([data-testid*="Active"],[aria-checked=true]) p{opacity:1;font-weight:700}
@@ -411,6 +413,13 @@ class KISClient:
         out = {x["stck_bsop_date"]: num(x.get("ovrs_nmix_prpr")) for x in rows if x.get("stck_bsop_date")}
         return {d: v for d, v in out.items() if 500 < v < 5000}
 
+    def pace(self, gap=0.07):
+        """여러 화면이 함께 물어봐도 시세 조회 사이를 조금씩 띄움"""
+        with self.lock:
+            at = max(time.time(), self.box.get("next", 0))
+            self.box["next"] = at + gap
+        time.sleep(max(0, at - time.time()))
+
     def get_price(self, code):
         """현재가 한 종목. 통합 시세(UN)를 먼저 보고, 안 되면 한국거래소(J) 시세"""
         if code.startswith("US:"):
@@ -424,11 +433,15 @@ class KISClient:
             "tr_id": "FHKST01010100",
             "custtype": "P",
         }
-        for market in ("UN", "J"):
+        for market in ("UN", "J", "UN", "J"):
+            self.pace()
             try:
                 r = requests.get(url, headers=headers, timeout=5, params={
                     "FID_COND_MRKT_DIV_CODE": market, "FID_INPUT_ISCD": code})
                 data = r.json()
+                if data.get("msg_cd") == "EGW00201":  # 1초에 너무 많이 물어봄: 쉬었다가 다시
+                    time.sleep(0.5)
+                    continue
                 if data.get("msg_cd") in ("EGW00121", "EGW00123"):  # 토큰 만료
                     self.token = None
                     return None
@@ -1342,9 +1355,10 @@ def fetch_prices(client, codes, box):
         return price
     with ThreadPoolExecutor(3) as pool:
         failed = [c for c, v in zip(codes, pool.map(one, codes)) if not v]
-    for code in failed[:5]:  # 실패한 종목만 한 번 더
-        time.sleep(0.2)
-        one(code)
+    for wait in (0.4, 1.0):  # 실패한 종목은 두 번까지 다시
+        if failed and len(failed) < 30:
+            time.sleep(wait)
+            failed = [c for c in failed if not one(c)]
 
 def live_prices(codes, group="kr"):
     """가지고 있는 시세를 바로 돌려주고 새 시세는 뒤에서 받음. 화면이 기다리지 않게.
@@ -1868,13 +1882,13 @@ def result_cards(where, rows, limit=60):
     """결과 목록. 누르면 차트가 펼쳐짐"""
     for x in rows[:limit]:
         opened = st.session_state.get(f"open_{where}") == x["code"]
-        price = f"${x['price']:,.2f}" if ":" in x["code"] else f"{x['price']:,.0f}원"
+        price = "…" if x.get("none") else f"${x['price']:,.2f}" if ":" in x["code"] else f"{x['price']:,.0f}원"
         with keyed(f"card_{where}_{x['code']}"):
             st.markdown(f"<div style='display:flex;justify-content:space-between;gap:8px;padding:10px 2px'>"
                         f"<div style='min-width:0'><div style='font-size:17px;font-weight:700'>{html.escape(x['name'])} <span style='font-size:13px;opacity:.6'>{'▲ 닫기' if opened else '차트 ›'}</span></div>"
                         f"<div style='font-size:13px;opacity:.75'>{html.escape(x['sub'])}</div></div>"
                         f"<div style='text-align:right;white-space:nowrap'><div style='font-size:17px;font-weight:700'>{price}</div>"
-                        f"<div style='font-size:14px;font-weight:600;color:{color(x['pct'])}'>{x['pct']:+.2f}%</div></div></div>", unsafe_allow_html=True)
+                        f"<div style='font-size:14px;font-weight:600;color:{color(x['pct'])}'>{'' if x.get('none') else f"{x['pct']:+.2f}%"}</div></div></div>", unsafe_allow_html=True)
             st.button(f"{x['name']} 차트", key=f"pick_{where}_{x['code']}", on_click=pick_result, args=(where, x["code"]))
         if opened:
             with keyed(f"chart_{where}_{x['code']}"):
@@ -2108,7 +2122,7 @@ def hot_tab(us=False):
     rows = []
     for i, (code, name) in enumerate(top, 1):
         p = prices.get(code, (None, 0))[0]
-        rows.append({"code": code, "name": f"{i}. {name}", "price": p["price"] if p else 0, "pct": p["pct"] if p else 0, "sub": code.split(":")[-1] if p else "시세를 못 받았어요"})
+        rows.append({"code": code, "name": f"{i}. {name}", "price": p["price"] if p else 0, "pct": p["pct"] if p else 0, "sub": code.split(":")[-1] if p else "시세를 다시 받는 중이에요", "none": not p})
     st.caption(f"{'야후 파이낸스에서 지금 많이 찾는 미국 종목' if us else '한국투자증권에서 지금 거래대금이 많은 종목' if why else '한국투자증권에서 지금 많이 조회하는 종목'} 1~{len(rows)}위예요. {dt.now(KST):%H:%M:%S}, 저절로 새로 고쳐요.")
     result_cards(where, rows)
 
@@ -2999,7 +3013,7 @@ if not APP_KEY or not APP_SECRET:
     st.info("Streamlit Cloud Secrets에 APP_KEY, APP_SECRET을 입력하세요.")
 else:
     with keyed("home_link"):
-        st.link_button("← 자산노트로 돌아가기", HOME_URL)
+        st.link_button("‹ 뒤로", HOME_URL)
     with keyed("shot_box"):
         if GIST_TOKEN and st.session_state.get("my_ok") == login_box()["round"]:
             shot_button()
