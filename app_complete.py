@@ -1814,16 +1814,16 @@ if(!L)$('c').innerHTML='<p id="m">차트를 불러오지 못했어요. 인터넷
 else{chart=L.createChart($('c'),{autoSize:true,layout:{fontSize:11,attributionLogo:false},handleScroll:{horzTouchDrag:true,vertTouchDrag:false,mouseWheel:true,pressedMouseMove:true},handleScale:{pinch:true,mouseWheel:true,axisPressedMouseMove:true},
   timeScale:{rightOffset:1,minBarSpacing:.3,secondsVisible:false,fixLeftEdge:true,tickMarkFormatter:(t,k)=>{if(typeof t==='number'){const d=new Date(t*1000).toISOString();return k<3?`${+d.slice(5,7)}/${+d.slice(8,10)}`:d.slice(11,16)}const [y,m,d]=(typeof t==='string'?t:`${t.year}-${t.month}-${t.day}`).split('-');return k===0?y+'':k===1?`${+m}월`:`${+m}/${+d}`}},localization:{locale:'ko-KR',timeFormatter:t=>when(typeof t==='object'?`${t.year}-${String(t.month).padStart(2,0)}-${String(t.day).padStart(2,0)}`:t)},crosshair:{mode:0}});
   const pf={type:'custom',minMove:DEC?.01:1,formatter:fmt},q={priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false,priceFormat:pf},ln=(c,w,p=0,o={})=>chart.addSeries(L.LineSeries,{...q,color:c,lineWidth:w,...o},p);
-  S.up=ln('#94a3b8',1,0,{lineStyle:2});S.mid=ln('#94a3b8',1);S.lo=ln('#1fa971',2);S.m5=ln('#f59e0b',2);
-  S.e=ln(EUM,3);S.y=ln(YANG,3);
+  S.up=ln('#94a3b8',1,0,{lineStyle:2});S.mid=ln('#94a3b8',1);S.lo=ln('#1fa971',1.5);S.m5=ln('#f59e0b',1);
+  S.e=ln(EUM,1.5);S.y=ln(YANG,1.5);
   S.k=chart.addSeries(L.CandlestickSeries,{upColor:RED,borderUpColor:RED,wickUpColor:RED,downColor:BLUE,borderDownColor:BLUE,wickDownColor:BLUE,priceFormat:pf},0);
   if(AVG)S.k.createPriceLine({price:AVG,color:'#a855f7',lineWidth:2,lineStyle:2,axisLabelVisible:true,title:'내 평균'});
-  S.h=chart.addSeries(L.HistogramSeries,{...q,lastValueVisible:true},1);S.macd=ln(MAC,2,1);S.sig=ln(SIG,2,1);S.macd.priceScale().applyOptions({scaleMargins:{top:.24,bottom:.12}});
+  S.h=chart.addSeries(L.HistogramSeries,{...q,lastValueVisible:true},1);S.macd=ln(MAC,1,1);S.sig=ln(SIG,1,1);S.macd.priceScale().applyOptions({scaleMargins:{top:.24,bottom:.12}});
   // 과열은 살구색, 침체는 하늘색으로 채움
   const NO='rgba(0,0,0,0)',box=(p,lo,hi,a,z)=>{const pct={type:'custom',minMove:.01,formatter:v=>v.toFixed(1)},o={priceFormat:pct,autoscaleInfoProvider:()=>({priceRange:{minValue:lo-4,maxValue:hi+4}})},
-    f=(base,top)=>chart.addSeries(L.BaselineSeries,{...q,...o,baseValue:{type:'price',price:base},topLineColor:NO,bottomLineColor:NO,topFillColor1:top?'rgba(240,150,90,.6)':NO,topFillColor2:top?'rgba(240,150,90,.45)':NO,bottomFillColor1:top?NO:'rgba(90,190,235,.45)',bottomFillColor2:top?NO:'rgba(90,190,235,.6)'},p),r=[f(a,true),f(z,false),ln(YANG,2,p,{...o,lastValueVisible:true})];
+    f=(base,top)=>chart.addSeries(L.BaselineSeries,{...q,...o,baseValue:{type:'price',price:base},topLineColor:NO,bottomLineColor:NO,topFillColor1:top?'rgba(240,150,90,.6)':NO,topFillColor2:top?'rgba(240,150,90,.45)':NO,bottomFillColor1:top?NO:'rgba(90,190,235,.45)',bottomFillColor2:top?NO:'rgba(90,190,235,.6)'},p),r=[f(a,true),f(z,false),ln(YANG,1,p,{...o,lastValueVisible:true})];
     for(const v of [a,z])r[2].createPriceLine({price:v,color:EUM,lineWidth:1,lineStyle:0,axisLabelVisible:false,title:''});return r};
-  [S.w1,S.w2,S.wr]=box(2,-100,0,-20,-80);[S.d1,S.d2,S.dal]=box(3,0,100,80,20);S.ryeo=ln(EUM,2,3);
+  [S.w1,S.w2,S.wr]=box(2,-100,0,-20,-80);[S.d1,S.d2,S.dal]=box(3,0,100,80,20);S.ryeo=ln(EUM,1,3);
   // 화면에 보이는 동안의 최고·최저가
   const peak={paneViews:()=>[{zOrder:()=>'top',renderer:()=>({draw:t=>t.useMediaCoordinateSpace(z=>{const v=chart.timeScale().getVisibleLogicalRange(),c=z.context,n=bars.length;if(!v||!n)return;let a=null,l=null;
     for(let i=Math.max(0,Math.ceil(v.from));i<=Math.min(n-1,Math.floor(v.to));i++){const b=bars[i];if(!a||b.high>a.high)a=b;if(!l||b.low<l.low)l=b}if(!a||a===l)return;const now=bars[n-1].close;c.save();c.font='600 11px sans-serif';
@@ -1833,8 +1833,8 @@ else{chart=L.createChart($('c'),{autoSize:true,layout:{fontSize:11,attributionLo
   const arrows=(ser,list)=>({paneViews:()=>[{zOrder:()=>'top',renderer:()=>({draw:t=>t.useMediaCoordinateSpace(q=>{const c=q.context,ts=chart.timeScale();c.save();
     for(const [bs,col,z,up,at] of list())for(const b of bs){const x=ts.timeToCoordinate(b.time);if(x===null||x<-9||x>q.mediaSize.width+9)continue;const y0=ser.priceToCoordinate(at(b));if(y0===null)continue;
       const h=up?1:-1,y=up?Math.min(y0+4,q.mediaSize.height-z*2.2):Math.max(y0-4,z*2.2);c.fillStyle=col;c.beginPath();c.moveTo(x,y);c.lineTo(x+z,y+h*z);c.lineTo(x+z*.45,y+h*z);c.lineTo(x+z*.45,y+h*z*2);c.lineTo(x-z*.45,y+h*z*2);c.lineTo(x-z*.45,y+h*z);c.lineTo(x-z,y+h*z);c.closePath();c.fill()}c.restore()})})}]});
-  S.k.attachPrimitive(arrows(S.k,()=>[[gold,RED,6,true,b=>b.low],...(mode==='y'?[[ups,GOLD,8,true,b=>b.low]]:[])]));
-  S.macd.attachPrimitive(arrows(S.macd,()=>[[gold,RED,4,true,b=>Math.min(b.macd,b.sig)],[dead,BLUE,4,false,b=>Math.max(b.macd,b.sig)]]));
+  S.k.attachPrimitive(arrows(S.k,()=>[[gold,RED,4.5,true,b=>b.low],...(mode==='y'?[[ups,GOLD,6,true,b=>b.low]]:[])]));
+  S.macd.attachPrimitive(arrows(S.macd,()=>[[gold,RED,3,true,b=>Math.min(b.macd,b.sig)],[dead,BLUE,3,false,b=>Math.max(b.macd,b.sig)]]));
   // 날(일봉은 달, 주봉과 월봉은 해)이 바뀌는 곳에 세로선. 너무 촘촘해지면 건너뜀
   const split={paneViews:()=>[{zOrder:()=>'bottom',renderer:()=>({draw:t=>t.useBitmapCoordinateSpace(z=>{const g=z.context,ts=chart.timeScale(),half=ts.options().barSpacing/2;let last=-99;g.save();g.setLineDash([4*z.horizontalPixelRatio,4*z.horizontalPixelRatio]);g.strokeStyle=dark?'#3a414b':'#cfd1d4';g.lineWidth=Math.max(1,Math.floor(z.horizontalPixelRatio));
     for(const c of cuts){const x=ts.timeToCoordinate(c);if(x===null||x-half-last<26)continue;last=x-half;if(last<0)continue;const p=Math.round(last*z.horizontalPixelRatio)+.5;g.beginPath();g.moveTo(p,0);g.lineTo(p,z.bitmapSize.height);g.stroke()}g.restore()})})}]};
