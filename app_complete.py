@@ -807,8 +807,8 @@ def store(rows, message):
 NOT_NAMES = {"현금", "신용", "종목", "종목명", "주식", "잔고", "주식잔고", "평가", "평가손익", "손익", "손익률", "수익률", "수량", "잔고수량", "보유", "보유수량",
              "매입", "매입가", "매입금액", "평균", "평균가", "평균단가", "평가금액", "현재가", "금액", "합계", "총", "예수금", "보유비중", "비중", "국내", "해외", "전체"}
 
-def ocr_lines(raw):
-    """캡처를 읽어 [(세로 위치, 줄 높이, [낱말])]"""
+def ocr_lines(raw, split=False):
+    """캡처를 읽어 [(세로 위치, 줄 높이, [낱말])]. split이면 왼쪽 칸과 오른쪽 칸의 줄 높이가 어긋난 화면이라 나눠 읽음"""
     import pytesseract
     from PIL import Image, ImageOps
     img = ImageOps.exif_transpose(Image.open(io.BytesIO(raw))).convert("RGB")
@@ -826,12 +826,20 @@ def ocr_lines(raw):
     if img.width * img.height * scale ** 2 > 2.4e7:
         scale = (2.4e7 / (img.width * img.height)) ** 0.5
     img = img.resize((round(img.width * scale), round(img.height * scale)), Image.LANCZOS)
-    d = pytesseract.image_to_data(img, lang="kor+eng", config="--psm 6", output_type=pytesseract.Output.DICT, timeout=60)
+    parts = [img]
+    if split:  # 글자가 가장 적게 걸리는 세로줄에서 자름
+        ink = (np.asarray(img) < 170).sum(axis=0)
+        lo, hi = int(img.width * 0.38), int(img.width * 0.68)
+        run = np.convolve(ink, np.ones(25), "same")[lo:hi]
+        cut = lo + int(np.flatnonzero(run <= run.min() + 1).mean())
+        parts = [img.crop((0, 0, cut, img.height)), img.crop((cut, 0, img.width, img.height))]
     lines = {}
-    for i, word in enumerate(d["text"]):
-        if word.strip():
-            lines.setdefault((d["block_num"][i], d["par_num"][i], d["line_num"][i]), []).append(
-                (d["left"][i], d["top"][i] + d["height"][i] / 2, d["height"][i], word.strip()))
+    for k, part in enumerate(parts):
+        d = pytesseract.image_to_data(part, lang="kor+eng", config="--psm 6", output_type=pytesseract.Output.DICT, timeout=60)
+        for i, word in enumerate(d["text"]):
+            if word.strip():
+                lines.setdefault((k, d["block_num"][i], d["par_num"][i], d["line_num"][i]), []).append(
+                    (d["left"][i], d["top"][i] + d["height"][i] / 2, d["height"][i], word.strip()))
     out = []
     for ws in lines.values():
         ws.sort()
@@ -943,6 +951,17 @@ def solve_holding(nums, live=None):
     rival = next((x[0] for x in top[1:] if x[1] != top[0][1] or abs(x[2] / top[0][2] - 1) > 0.001), -9)
     return (*top[0][:3], top[0][3] > 0 and top[0][0] >= 3 and top[0][0] - rival >= 0.6)
 
+def solve_closed(nums, live=None):
+    """장이 닫혀 평가금액과 현재가가 빈칸인 잔고: 보유수량과 가능수량으로 같은 숫자가 두 번, 나머지 하나가 매입단가. 아니면 None"""
+    ns = [abs(v) for v, kind, signed in nums if kind in "nq" and v and not signed]
+    twice = {v for v in ns if ns.count(v) == 2 and v == int(v) and v <= 1e7}
+    rest = [v for v in ns if v not in twice]
+    if len(twice) != 1 or len(rest) != 1 or rest[0] < 50:
+        return None
+    far = abs(rest[0] / live - 1) if live else 9
+    # 지금 가격과 똑같으면 매입단가가 아니라 현재가일 수도 있어서 확인을 부탁함
+    return 3, int(twice.pop()), rest[0], 0.0005 < far < 0.5
+
 def read_holdings(lines, codes, price=lambda codes: {}):
     """캡처 줄들에서 [{name, code, qty, avg, sure}]"""
     names = {flat(n): n for n in codes}
@@ -970,6 +989,8 @@ def read_holdings(lines, codes, price=lambda codes: {}):
                     nums += read_numbers(words)
             code = codes[name]
             s = solve_holding(nums, live.get(code))
+            if exact and (not s or s[0] < 2.5):
+                s = solve_closed(nums, live.get(code)) or s
             if s and (exact or s[0] >= 2.5):
                 total += s[0] * (1 if s[3] else 0.5)
                 rows.append({"name": name, "code": code, "qty": s[1] if s[0] >= 2.5 else 0, "avg": s[2] if s[0] >= 2.5 else 0,
@@ -1095,17 +1116,89 @@ def read_us(lines, codes, price):
             out[sym] = row
     return list(out.values())
 
+def read_cards(lines, codes, price):
+    """토스나 카카오페이처럼 종목마다 '내 평균 ○○원'이 적힌 화면: ([{sym, exch, name, qty, avg, sure}], 이름을 못 읽은 수).
+    종목 하나는 앞 '내 평균' 다음부터 이번 '내 평균'까지. 평가금액 - 손익 = 수량 x 평균이 맞는지로 확인"""
+    names = {flat(name): sym for sym, (_, name) in codes.items()}
+    for name, sym in US_FAMOUS.items():
+        if sym in codes:
+            for form in (r"\s*\([A-Z]+\)$", r"\s*\(.*\)$"):
+                names[flat(re.sub(form, "", name))] = sym
+    nice, blocks, block = {v: re.sub(r"\s*\([A-Z]+\)$", "", k) for k, v in US_FAMOUS.items()}, [], []
+    for i, (y, h, words) in enumerate(lines):
+        nums = us_numbers(words)
+        gain = next(((v, s) for v, s, k, _ in nums if k == "%"), None)
+        if gain and not any(k != "%" for *_, k, _ in nums):
+            gain = None
+        block.append((words, nums, gain))
+        # 평균 줄: 바로 앞 몇 줄 안에 수익률이 있고, 글자 뒤에 금액 하나만 있음
+        if not gain and any(g for *_, g in block[-4:-1]) and any("평균" in w or w == "내" for w in words) and any(v >= 1 for v, *_ in nums):
+            blocks.append(block)
+            block = []
+    found, missed = [], 0
+    for block in blocks:
+        words, nums, _ = block[-1]
+        dollar = any(k == "$" for *_, k, _ in nums)
+        avg = next(v for v, *_ in nums if v >= 1)
+        at = max(i for i, (*_, g) in enumerate(block) if g)
+        pct, sign = block[at][2]
+        gain = next(v for v, _, k, _ in block[at][1] if k != "%")
+        rest = [(w, n) for i, (w, n, _) in enumerate(block[:-1]) if i != at]
+        # 이름은 숫자가 없는 줄, 아래에서 가까운 것부터
+        sym = None
+        for w, _ in reversed(rest):
+            text = [re.sub(r"[^A-Za-z가-힣&]", "", t) for t in w if not re.search(r"\d", t)]
+            one = "".join(text)
+            sym = one if one in codes and len(one) > 1 else (match_name([t for t in text if t], names) or (None,))[0]
+            if sym:
+                break
+        found.append((sym, avg, dollar, pct, sign, gain, [x for _, n in rest for x in n]))
+        missed += not sym
+    live = price(sorted({f"US:{codes[f[0]][0]}:{f[0]}" for f in found if f[0]}))
+    fx, out = next((p["fx"] for p in live.values() if p.get("fx")), 0), []
+    for sym, avg, dollar, pct, sign, gain, nums in found:
+        p = live.get(f"US:{codes[sym][0]}:{sym}") if sym else None
+        if not p or not (dollar or fx):
+            continue
+        rate, best = 1 if dollar else fx, None
+        for value, _, kind, text in nums:
+            cost = value - (sign or 1) * gain
+            if kind in "q%" or cost <= 0 or abs(abs(value / cost - 1) * 100 - pct) > 0.06 + 100 / cost:
+                continue  # 평가금액, 손익, 수익률이 서로 맞아야 함
+            for q0, _, k, t in nums:
+                if t == text:
+                    continue
+                for cutoff in (0,) if k == "q" else (0, 1, 2):  # '주'를 숫자로 잘못 읽은 경우
+                    short = t[:len(t) - cutoff]
+                    if not short or short.endswith(".") or not float(short):
+                        continue
+                    q = float(short)
+                    room = 0.6 * 10 ** -(len(short.split(".")[1]) if "." in short else 9) / q + 0.0005  # 화면에서 줄여 적은 만큼
+                    off, near = abs(cost / (q * avg) - 1), abs(value / (q * p["price"] * rate) - 1) < 0.06 + room
+                    if near and (best is None or (off > room, off) < best[0]):
+                        best = ((off > room, off), q, avg if off <= room else cost / q, off <= room)
+        if best:
+            out.append({"sym": sym, "exch": codes[sym][0], "name": nice.get(sym) or codes[sym][1], "qty": best[1], "avg": round(best[2] / rate, 4), "sure": best[3]})
+        else:
+            missed += 1
+    return out, missed
+
 @st.cache_data(ttl=600, max_entries=10, show_spinner="캡처를 읽는 중이에요. 몇 초 걸려요...")
 def read_any(raw, force_us):
-    """캡처 한 장 읽기: (국내 종목들, 미국 종목들). 캡처는 저장하지 않고 읽은 결과만 잠깐 기억"""
-    kr, us = us_part(ocr_lines(raw), force_us)
+    """캡처 한 장 읽기: (국내 종목들, 미국 종목들, 못 읽은 수). 캡처는 저장하지 않고 읽은 결과만 잠깐 기억"""
+    lines = ocr_lines(raw)
+    kr, us = us_part(lines, force_us)
     def price(codes):
         client, box = get_kis_client(), {"data": {}}
         if codes and client.authenticate():
             fetch_prices(client, codes, box)
         return {c: v[0] for c, v in box["data"].items()}
+    if sum("평균" in "".join(w) for *_, w in lines) >= 1:
+        cards, missed = read_cards(ocr_lines(raw, True), load_us_codes(), price)
+        if cards:
+            return [], cards, missed
     return (read_holdings(kr, load_codes(), lambda codes: {c: v["price"] for c, v in price(codes).items()}) if kr else [],
-            read_us(us, load_us_codes(), price) if us else [])
+            read_us(us, load_us_codes(), price) if us else [], 0)
 
 def us_shot_form(found, no, rows):
     """캡처에서 찾은 미국주식을 확인하고 등록"""
@@ -1162,7 +1255,9 @@ def add_by_shot(rows, no, only_us=False):
     found, usa = {}, {}
     for shot in shots:
         try:
-            got, abroad = read_any(shot.getvalue(), only_us)
+            got, abroad, missed = read_any(shot.getvalue(), only_us)
+            if missed:
+                st.warning(f"{shot.name}에서 {missed}종목은 가려졌거나 글자가 흐려서 읽지 못했어요. 빠진 종목은 직접 추가해 주세요.")
         except Exception as e:
             missing = isinstance(e, ImportError) or type(e).__name__ in ("TesseractNotFoundError", "TesseractError")
             st.error("글자 읽는 도구가 아직 설치되지 않았어요. 몇 분 뒤에 다시 해 주세요. 계속되면 앱을 한 번 재부팅해 주세요." if missing
@@ -2433,14 +2528,13 @@ def pick_acc(rows, acc=""):
         except TypeError:  # 옛날 Streamlit
             return col.selectbox(label, options, **args) or ""
     broker, name = split_acc(acc)
-    used = [split_acc(x["acc"]) for x in rows if x["acc"]]
+    used = [split_acc(a) for a in [x["acc"] for x in rows if x["acc"]] + made_accs(False) + made_accs(True)]
     mine = list(dict.fromkeys(b for b, _ in used if b))  # 쓰고 있는 증권사를 맨 위에
     names = ACCOUNTS + sorted({acc_label(n) for _, n in used if n} - set(ACCOUNTS))
     c1, c2 = st.columns(2)
     broker = choose(c1, "증권사", mine + [b for b in BROKERS if b not in mine], broker, "증권사를 골라요")
     name = choose(c2, "계좌", names, acc_label(name) if name else "" if acc else "일반", "계좌를 골라요")
-    own = st.text_input("계좌 이름 새로 만들기 (안 적어도 돼요)", placeholder="예: 미국 주배당 커버드콜", max_chars=30)
-    return broker, own.strip() or name
+    return broker, name
 
 def totals(rows):
     ok = [r for r in rows if r["p"]]
