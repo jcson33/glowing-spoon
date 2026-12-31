@@ -3072,10 +3072,43 @@ def add_dividends(saved, fx):
                 new = True
     return new
 
+def us_bank_day(d):
+    """미국에서 돈이 오가는 날인지 (주말과 연방 공휴일은 아님)"""
+    def fixed(m, n):  # 토요일이면 금요일, 일요일이면 월요일에 쉼. 새해 첫날이 토요일이면 앞당겨 쉬지 않음
+        h = datetime.date(d.year, m, n)
+        return h + datetime.timedelta(days={5: 0 if m == 1 else -1, 6: 1}.get(h.weekday(), 0))
+    nth = (d.day - 1) // 7 + 1
+    monday = d.weekday() == 0 and ((d.month, nth) in ((1, 3), (2, 3), (9, 1)) or d.month == 5 and d.day > 24)
+    return not (d.weekday() > 4 or d in (fixed(1, 1), fixed(6, 19), fixed(7, 4), fixed(12, 25)) or monday or (d.month, nth, d.weekday()) == (11, 4, 3))
+
+def div_rows(x):
+    """배당 목록 [(들어오는 날, 배당락일, 주당 달러, 수량)]. 매주 주는 종목은 배당락 다음 은행 영업일에 들어옴. 다른 종목은 날을 몰라서 배당락일"""
+    days, out = sorted(x["divs"]), []
+    day = lambda d: datetime.datetime.strptime(d, "%Y%m%d").date()
+    weekly = any((day(b) - day(a)).days <= 10 for a, b in zip(days, days[1:]))
+    for ex in days:
+        pay = day(ex)
+        if weekly:
+            pay += datetime.timedelta(days=1)
+            while not us_bank_day(pay):
+                pay += datetime.timedelta(days=1)
+        out.append((pay.strftime("%Y%m%d"), ex, *x["divs"][ex]))
+    return out
+
 def div_net(x, month=None):
-    """받은 배당(달러, 세금 뺀 것). month가 있으면 그 달만"""
-    got = sum(a * q for d, (a, q) in x["divs"].items() if not month or d.startswith(month)) * (1 - DIV_TAX)
+    """받은 배당(달러, 세금 뺀 것). month가 있으면 그 달만. 아직 안 들어온 것은 빼고 셈"""
+    today = dt.now(KST).strftime("%Y%m%d")
+    got = sum(a * q for pay, _, a, q in div_rows(x) if pay <= today and (not month or pay.startswith(month))) * (1 - DIV_TAX)
     return got + (0 if month else x["dbase"])
+
+def div_start(saved):
+    """배당 기록은 2026년 12월 말에 생겨서, 그달에 등록한 종목은 12월 초 배당부터 세게 한 번만 고침. 고친 게 있으면 True"""
+    todo = [x for x in saved if not x.get("back")]
+    for x in todo:
+        x["back"] = 1
+        if "20261201" <= x["dfrom"] <= "20261231" and not x["dbase"]:
+            x["dfrom"] = "20261130"
+    return bool(todo)
 
 def us_title(x):
     """영어로 긴 이름은 티커를 앞에"""
@@ -3262,7 +3295,8 @@ def show_us():
     if not fx:
         st.error("환율을 받지 못했어요. 잠시 뒤 저절로 다시 시도해요.")
         return
-    fold, paid = any(x["days"] >= 30 for x in items) and not lost, add_dividends(saved, fx)
+    moved = div_start(saved)
+    fold, paid = any(x["days"] >= 30 for x in items) and not lost, add_dividends(saved, fx) or moved
     for old, x in zip(saved, items):
         x["divs"] = old["divs"]
         if fold:  # 가끔 저장해 두어 오래된 날도 빠지지 않게
@@ -3289,7 +3323,7 @@ def show_us():
     ok = [x for x in items if x["p"]]
     value, cost = sum(x["qty"] * x["p"]["price"] for x in ok) * fx, sum(x["cost"] for x in ok) * fx
     today, gain = sum(x["qty"] * x["p"]["diff"] for x in ok) * fx, value - cost
-    this = dt.now(NEW_YORK).strftime("%Y%m")
+    this = dt.now(KST).strftime("%Y%m")
     div, div_month = sum(div_net(x) for x in items) * fx, sum(div_net(x, this) for x in items) * fx
     daily = sum(x["amount"] * (1 if x["kind"] == "krw" else fx if x["kind"] == "usd" else fx * x["p"]["price"] if x["p"] else 0) for x in items if x["on"])
     def cell(label, text, sub="", v=0):
@@ -3336,10 +3370,12 @@ def show_us():
             note = "·".join(dict.fromkeys(x["who"])) if "who" in x else plan_text(x) + (f", {x['days']}일치 더함" if x["days"] else "")
             paid_line = ""
             if x["divs"] or x["dbase"]:
-                last = max(x["divs"], default="")
+                now = dt.now(KST).strftime("%Y%m%d")
+                came = [p for p in div_rows(x) if p[0] <= now]
+                last = came[-1] if came else None
                 paid_line = (f"<div style='flex-basis:100%;display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 10px;font-size:14px'><span><span style='opacity:.65'>누적 배당</span> <b style='color:#b98a2f'>{div_net(x) * fx:,.0f}원</b>"
-                             + (f" <span style='opacity:.65'>{len(x['divs'])}번</span>" if x["divs"] else "") + "</span>"
-                             + (f"<span style='opacity:.65'>{int(last[4:6])}/{int(last[6:])} 주당 ${x['divs'][last][0]:.3f}</span>" if last else "") + "</div>")
+                             + (f" <span style='opacity:.65'>{len(came)}번</span>" if came else "") + "</span>"
+                             + (f"<span style='opacity:.65'>{int(last[0][4:6])}/{int(last[0][6:])} 주당 ${last[2]:.3f}</span>" if last else "") + "</div>")
             if x["p"]:
                 p, v = x["p"], x["qty"] * x["p"]["price"] * fx
                 g = v - x["cost"] * fx
@@ -3361,22 +3397,27 @@ def show_us():
                     every = [{"name": us_title(y)[0], "code": us_code(y), "avg": y["cost"] / y["qty"] if y["qty"] else 0, "qty": y["qty"],
                               "price": y["p"] and y["p"]["price"], "pct": y["p"] and y["p"]["pct"]} for y in listed]
                     solo_open(every[listed.index(x)], "us", every)
-    log = sorted(((d, us_title(x)[0], x["broker"], a, q) for x in items for d, (a, q) in x["divs"].items()), reverse=True)
+    log, now = sorted(((d, us_title(x)[0], x["broker"], a, q) for x in items for d, _, a, q in div_rows(x)), reverse=True), dt.now(KST).strftime("%Y%m%d")
+    late = sorted({x["name"] for x in items if us_dividends({x["sym"]: min(y["dfrom"] for y in saved if y["sym"] == x["sym"])})[x["sym"]] is None})
     with st.expander("배당금 내역"):
         if not log:
             st.caption("아직 더해진 배당이 없어요. 배당락일이 지나면 저절로 나와요. 지난 배당은 '추가 · 고치기 · 배당'의 '배당'에서 기간을 고르면 더해져요.")
         months = {}
+        if late:
+            st.caption(f"⏳ 배당 자료를 받는 중이에요: {', '.join(late)}. 10분이 지나도 그대로면 알려 주세요.")
         for d, _, _, a, q in log:
+            if d > now:
+                continue
             months[d[:6]] = months.get(d[:6], 0) + a * q * (1 - DIV_TAX)
         line = "<div style='display:flex;justify-content:space-between;gap:8px;padding:5px 2px;border-bottom:1px solid #94a3b833;font-size:14px'><span>{}</span><b>{}</b></div>"
         st.markdown("".join(line.format(f"{m[:4]}년 {int(m[4:])}월", f"{v * fx:,.0f}원 <span style='opacity:.6;font-weight:400'>${v:,.2f}</span>") for m, v in months.items()), unsafe_allow_html=True)
         if log:
-            st.caption("최근 받은 배당 (세후)")
-            st.markdown("".join(line.format(f"{int(d[4:6])}/{int(d[6:])} <b>{html.escape(n)}</b> <span style='opacity:.6'>{html.escape(b)}, {qty_text(q)}주 x ${a:.3f}</span>", f"${a * q * (1 - DIV_TAX):,.2f}")
+            st.caption("날짜별 배당 (세후). 매주 주는 종목은 들어오는 날, 다른 종목은 배당락일이에요")
+            st.markdown("".join(line.format(f"{int(d[4:6])}/{int(d[6:])}{' <i>예정</i>' if d > now else ''} <b>{html.escape(n)}</b> <span style='opacity:.6'>{html.escape(b)}, {qty_text(q)}주 x ${a:.3f}</span>", f"${a * q * (1 - DIV_TAX):,.2f}")
                                 for d, n, b, a, q in log[:30]), unsafe_allow_html=True)
     miss = [x["name"] for x in items if not x["p"]]
     st.caption(f"{dt.fromtimestamp(got, KST):%m월 %d일 %H:%M:%S} 기준, 환율 {fx:,.1f}원. 모은 수량은 미국 장이 끝난 날마다 그날 가격으로 어림해 더한 것이라 증권사 앱과 조금 다를 수 있어요. "
-               "배당금은 미국 세금 15%를 뺀 금액이고 배당락일에 더해져서, 실제 입금은 며칠 뒤예요. "
+               "배당금은 미국 세금 15%를 뺀 어림값이에요. 매주 주는 종목은 들어오는 날에, 다른 종목은 배당락일에 더해서 실제 입금은 며칠 뒤일 수 있어요. "
                "원화 금액은 모두 지금 환율로 바꾼 것이라 환율로 생긴 손익은 들어 있지 않아요."
                + (f" 시세가 없는 종목은 합계에서 뺐어요: {', '.join(miss)}." if miss else "") + (f" 모은 수량을 아직 못 더한 종목: {', '.join(lost)}." if lost else ""))
 
