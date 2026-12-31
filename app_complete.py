@@ -897,8 +897,26 @@ def match_name(words, names):
                         best = (r, names[n])
     return (best[1], False) if best[1] else None
 
+def solve_twice(nums, live=None):
+    """보유수량과 매도가능 수량으로 같은 숫자가 두 번 나오고, 매입가, 현재가, 손익, 수익률이 모두 적혀 서로 맞는 화면. 답이 하나일 때만.
+    손익과 수익률은 세금과 수수료를 뺀 값이라 계산보다 조금 낮음"""
+    ns = [(abs(v), v, signed) for v, kind, signed in nums if kind in "nq" and v]
+    plain, pcts, fits = [a for a, _, s in ns if not s], [(v, s) for v, k, s in nums if k == "%"], set()
+    for q in {v for v in plain if v == int(v) and plain.count(v) == 2}:
+        for p in {v for v in plain if v != q and v >= 50 and (not live or abs(v / live - 1) < 0.12)}:
+            for a in {v for v in plain if v not in (q, p) and v >= 50}:
+                gain, room, rate = (p - a) * q, q * max(p, a) * 0.006 + 2, (p / a - 1) * 100
+                money = any(-room <= (v if s else v * (1 if gain - room / 2 > 0 else -1)) - gain <= 2 + q for g, v, s in ns if g not in (q, p, a))
+                pct = any(-0.65 * max(1, p / a) <= (v if s else v * (1 if rate - 0.3 > 0 else -1)) - rate <= 0.02 for v, s in pcts)
+                if money and pct:
+                    fits.add((int(q), a))
+    return (9, *fits.pop(), True) if len(fits) == 1 else None
+
 def solve_holding(nums, live=None):
     """숫자들 가운데 수량과 평균 매수가를 찾음. 수량 x 가격 = 금액이 맞는 짝을 고름: (점수, 수량, 평균가, 확실한지)"""
+    fit = solve_twice(nums, live)
+    if fit:
+        return fit
     ns = [(abs(v), v, signed, kind) for v, kind, signed in nums if kind != "%" and v]
     # "3주"의 주를 숫자 4로 잘못 읽은 경우
     ns += [(float(int(v) // 10), v, False, "4") for v, _, signed, kind in ns[:] if kind == "n" and not signed and v == int(v) and v % 10 == 4 and 10 <= v < 1e5]
@@ -928,7 +946,7 @@ def solve_holding(nums, live=None):
                         score += 2
                         used.add(x[0])  # 숫자 하나를 두 번 쓰지 않음
                         proof += want == q * a and a != p
-                g = next((x for x in rest if x[0] not in used and abs(x[1] - abs(gain)) <= max(q * 0.5 + 2, q * p * 0.003)), None) if abs(gain) > q * p * 0.004 else None
+                g = next((x for x in rest if x[0] not in used and abs(x[1] - abs(gain)) <= max(q * 0.5 + 2, q * p * 0.004)), None) if abs(gain) > q * p * 0.004 else None
                 if g and da != "g":
                     score += 2 if g[3] and (g[2] > 0) == (gain > 0) else (1.5 if gain > 0 else 0.5) if not g[3] else -1
                     proof += not g[3] or (g[2] > 0) == (gain > 0)
@@ -938,6 +956,8 @@ def solve_holding(nums, live=None):
                     proof += not r[1] or (r[0] > 0) == (rate > 0)
                     score += (1 if rate > 0 else 0.5) if not r[1] else 2 if (r[0] > 0) == (rate > 0) else -2
                 score += kq == "q"
+                # 지금 가격과 같은 숫자는 수량이 아님
+                score -= 4 * bool(live and q >= 50 and abs(q / live - 1) < 0.0005)
                 if live:
                     score += 1 if abs(p / live - 1) < 0.03 else -1 if abs(p / live - 1) > 0.35 else 0
                 score -= 0.3 * (kq == "4") + 0.3 * bool(da) + 0.1 * bool(dp)
@@ -999,6 +1019,11 @@ def read_holdings(lines, codes, price=lambda codes: {}):
                 rows.append({"name": name, "code": code, "qty": 0, "avg": 0, "sure": False})
         if total > best[0]:
             best = (total, rows)
+    # 화면의 총 매입금액과 읽은 것을 모두 더한 값이 같으면 전부 맞게 읽은 것
+    every, total = [abs(v) for *_, words in lines for v, k, _ in read_numbers(words) if k == "n"], sum(r["qty"] * r["avg"] for r in best[1])
+    if len(best[1]) > 1 and all(r["qty"] for r in best[1]) and any(abs(v / total - 1) < 0.00002 for v in every):
+        for r in best[1]:
+            r["sure"] = True
     out = {}
     for r in best[1]:  # 같은 종목이 두 번 잡히면 확실한 것만
         old = out.get(r["code"])
@@ -1288,6 +1313,8 @@ def add_by_shot(rows, no, only_us=False):
             c1, c2 = st.columns(2)
             qty = c1.number_input("수량 (주)", min_value=0, value=int(x["qty"]) or None, step=1, key=f"sq_{no}_{code}")
             avg = c2.number_input("평균 매수가 (원)", min_value=0.0, value=float(x["avg"]) or None, step=1.0, format="%.0f", key=f"sa_{no}_{code}")
+            if x["qty"] and x["avg"]:
+                st.caption(("⚠️ " if not x["sure"] else "") + f"산 금액 약 {x['qty'] * x['avg']:,.0f}원")
             picked.append((use, {"name": x["name"], "code": code, "qty": float(qty or 0), "avg": float(avg or 0)}))
         clean = st.checkbox("이 계좌에서 캡처에 없는 종목은 지우기 (다 판 종목 정리)", value=False, key=f"clean_{no}")
         go = st.form_submit_button("한 번에 등록하기", type="primary", use_container_width=True)
@@ -3872,7 +3899,7 @@ def country(us):
     elif pick == "거래대금":
         amount_tab(us)
     else:
-        us_tab() if us else my_stocks_tab()
+        (us_tab if us else my_stocks_tab)()
 
 # ═══════════════════════════════════════════════════════════
 #   메인 UI - TAB
