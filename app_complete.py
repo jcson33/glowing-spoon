@@ -2906,9 +2906,10 @@ def show_live():
     st.markdown(f"<span class='for-note' style='display:none'>{text}</span>", unsafe_allow_html=True)
     whole = rows
     # 증권사 고르기, 한 증권사에 계좌가 여럿이면 계좌도 고르기
-    by, brokers = "broker", sorted({r["broker"] for r in rows})
+    by, brokers, merged = "broker", sorted({r["broker"] for r in rows}), False
     if len(brokers) > 1:
-        pick = st.pills("증권사", ["전체"] + brokers, default="전체", key="pick_broker", label_visibility="collapsed")
+        pick = st.pills("증권사", ["종합", "전체"] + brokers, default="전체", key="pick_broker", label_visibility="collapsed")
+        merged = pick == "종합"
         if pick in brokers:
             rows = [r for r in rows if r["broker"] == pick]
     if len({r["broker"] for r in rows}) == 1:
@@ -2943,7 +2944,7 @@ def show_live():
             return f"<div style='display:flex;border-top:1px solid #94a3b833'>{x}<div style='width:1px;background:#94a3b833'></div>{y}</div>"
         table = "" if folded else (
             pair(cell("투자금액", put, note, big=True), cell("총 매입", f"{cost:,.0f}"))
-            + pair(cell("추정자산", f"{value + cash:,.0f}", "총 평가 + 예수금", big=True), cell("총 평가", f"{value:,.0f}", f"{len(ok)}종목"))
+            + pair(cell("추정자산", f"{value + cash:,.0f}", "총 평가 + 예수금", big=True), cell("총 평가", f"{value:,.0f}", f"{len({r['code'] for r in ok}) if merged else len(ok)}종목"))
             + pair(cell("오늘의 변동", f"{today:+,.0f}", f"{today / prev * 100:+.2f}%" if prev else "", today), cell("예수금", f"{cash:,.0f}" if known else "미입력", hint)))
         with keyed("card_sum"):
             st.markdown("<div style='border:1px solid #94a3b855;border-radius:12px;overflow:hidden'>"
@@ -2958,8 +2959,17 @@ def show_live():
     order = sorted(groups, key=lambda a: -totals(groups[a])[2])
     last = None
     shown = [x for a in order for x in sorted(groups[a], key=lambda r: -(r["qty"] * r["p"]["price"] if r["p"] else 0))]
+    if merged:  # 종합: 증권사와 상관없이 같은 종목을 하나로 더해서, 산 금액이 큰 순으로
+        both = {}
+        for r in rows:
+            y = both.setdefault(r["code"] or r["name"], {**r, "qty": 0, "spent": 0.0, "i": f"all_{r['code'] or r['i']}"})
+            y["qty"], y["spent"] = y["qty"] + r["qty"], y["spent"] + r["qty"] * r["avg"]
+        for y in both.values():
+            y["avg"] = y["spent"] / y["qty"] if y["qty"] else 0
+        shown, spent = sorted(both.values(), key=lambda y: -y["spent"]), sum(y["spent"] for y in both.values())
+        st.markdown(f"**{len(shown)}종목** · 산 금액이 큰 순서예요. %는 전체에서 차지하는 비중이에요.")
     for r in shown:
-        if r[by] != last:  # 증권사나 계좌마다 제목과 소계
+        if not merged and r[by] != last:  # 증권사나 계좌마다 제목과 소계
             last = r[by]
             title = last if by == "broker" else f"{r['broker']} {acc_label(last)}"
             good, c, v, _ = totals(groups[last])
@@ -2973,7 +2983,7 @@ def show_live():
                     + (f" ({gain / c * 100:+.1f}%)" if c else "") + "</b></span>") if len(groups) > 1 else ""
             acc_head(False, r["acc"], title, sums, more)
         name = html.escape(r["name"])
-        info = f"{r['qty']:,.0f}주, 평균 {r['avg']:,.0f}원" + (f", {html.escape(acc_label(r['account']))}" if by == "broker" else "")
+        info = f"{r['qty']:,.0f}주, 평균 {r['avg']:,.0f}원" + ("" if merged else f", {html.escape(acc_label(r['account']))}" if by == "broker" else "")
         if r["p"]:
             p, g = r["p"], (r["p"]["price"] - r["avg"]) * r["qty"]
             right = (f"<div style='font-size:20px;font-weight:700'>{p['price']:,.0f}원 "
@@ -2983,7 +2993,7 @@ def show_live():
             right = "<div style='color:#94a3b8'>" + ("시세를 못 받았어요" if r["code"] else "종목코드를 적어 주세요") + "</div>"
         # 종목마다 총 매입과 총 평가
         sums = (f"<div style='flex-basis:100%;display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 10px;font-size:14px'>"
-                f"<span><span style='opacity:.65'>총 매입</span> <b>{r['qty'] * r['avg']:,.0f}원</b></span>"
+                f"<span><span style='opacity:.65'>총 매입</span> <b>{r['qty'] * r['avg']:,.0f}원</b>{f" <span style='opacity:.65'>{r['spent'] / spent * 100:.1f}%</span>" if merged and spent else ''}</span>"
                 + (f"<span><span style='opacity:.65'>총 평가</span> <b>{r['qty'] * r['p']['price']:,.0f}원</b></span>" if r["p"] else "") + "</div>")
         card = (f"<div style='display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 8px;padding:10px 2px'>"
                   f"<div><div style='font-size:17px;font-weight:700'>{name} <span style='font-size:13px;opacity:.6'>차트 ›</span></div><div style='font-size:13px;opacity:.85'>{sector_tag(r["code"])}{info}</div></div>"
@@ -2998,7 +3008,7 @@ def show_live():
                 flat_row = lambda y: {**y, "price": y["p"] and y["p"]["price"], "pct": y["p"] and y["p"]["pct"]}
                 every = [flat_row(y) for y in shown]
                 solo_open(every[shown.index(r)], "my", every)
-    if GIST_TOKEN:
+    if GIST_TOKEN and not merged:
         empty_heads(False, whole, rows[0]["broker"] if len({x["broker"] for x in rows}) == 1 and by == "account" else None)
     miss = len(rows) - len(ok)
     st.caption(f"{dt.fromtimestamp(got, KST):%m월 %d일 %H:%M:%S} 기준, " + ("5초마다 새로 고침" if market_open() else "장이 닫혀 1분마다 새로 고침")
@@ -3890,15 +3900,15 @@ def show_us():
         x["p"] = prices.get(us_code(x), (None, 0))[0]
         x["broker"], x["account"] = split_acc(x["acc"])
     brokers = sorted({x["broker"] or "증권사 미기재" for x in items})  # 한국 화면과 같게 증권사, 계좌 순서로 고름
-    pick = st.pills("증권사", ["전체"] + brokers, default="전체", key="us_broker", label_visibility="collapsed")
+    pick = st.pills("증권사", ["종합", "전체"] + brokers, default="전체", key="us_broker", label_visibility="collapsed")
+    merge = pick == "종합"
     if pick in brokers:
         items = [x for x in items if (x["broker"] or "증권사 미기재") == pick]
     names = sorted({x["account"] for x in items})
-    if len({x["broker"] for x in items}) == 1 and len(names) > 1:
+    if not merge and len({x["broker"] for x in items}) == 1 and len(names) > 1:
         pick = st.pills("계좌", [""] + names, default="", key="us_account", label_visibility="collapsed", format_func=lambda n: acc_label(n) if n else "모든 계좌")
         if pick:
             items = [x for x in items if x["account"] == pick]
-    merge = len({x["sym"] for x in items}) < len(items) and st.toggle("같은 종목 합쳐 보기", key="us_merge")
     ok = [x for x in items if x["p"]]
     value, cost = sum(x["qty"] * x["p"]["price"] for x in ok) * fx, sum(x["cost"] for x in ok) * fx
     today, gain = sum(x["qty"] * x["p"]["diff"] for x in ok) * fx, value - cost
@@ -3934,17 +3944,19 @@ def show_us():
         else:
             both = {}
             for x in rows:
-                y = both.setdefault(x["sym"], {**x, "qty": 0, "cost": 0, "days": 0, "who": [], "rows": [], "dbase": 0.0})
+                y = both.setdefault(x["sym"], {**x, "qty": 0, "cost": 0, "days": 0, "all": True, "rows": [], "dbase": 0.0})
                 y["dbase"] += x["dbase"]
                 y["rows"] = sorted(y["rows"] + div_rows(x), key=lambda p: p[0])
                 y["qty"], y["cost"] = y["qty"] + x["qty"], y["cost"] + x["cost"]
-                y["who"].append(x["broker"])
             rows = list(both.values())
-        listed = sorted(rows, key=lambda x: -worth([x]))
+        listed = sorted(rows, key=lambda x: -x["cost"] if merge else -worth([x]))
+        spent = sum(x["cost"] for x in listed)
+        if merge:
+            st.markdown(f"**{len(listed)}종목** · 산 금액이 큰 순서예요.")
         for x in listed:
             avg = x["cost"] / x["qty"] if x["qty"] else 0
             info = f"{qty_text(x['qty'])}주" + (f", 평균 ${avg:,.2f}" if avg else "")
-            note = "·".join(dict.fromkeys(x["who"])) if "who" in x else plan_text(x) + (f", {x['days']}일치 더함" if x["days"] else "")
+            note = (f"비중 {x['cost'] / spent * 100:.1f}%" if spent else "") if merge else plan_text(x) + (f", {x['days']}일치 더함" if x["days"] else "")
             paid_line = ""
             if div_rows(x) or x["dbase"]:
                 now = dt.now(KST).strftime("%Y%m%d")
