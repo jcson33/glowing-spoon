@@ -55,7 +55,7 @@ input,select,textarea{font-size:16px!important}
 [data-testid="stLayoutWrapper"]:has(>.st-key-shot_box){height:0!important;margin-bottom:-1rem;overflow:visible;z-index:5;pointer-events:none}
 .st-key-shot_box{height:34px!important;align-items:flex-end}.st-key-shot_box>*,.st-key-shot_box [data-testid=stElementContainer]{width:auto!important}
 .st-key-shot_box button{min-height:34px;padding:2px 12px;pointer-events:auto;white-space:nowrap}
-[class*="st-key-card_sum"]{border-top:0!important}
+[class*="st-key-card_sum"],[class*="st-key-card_acc"]{border-top:0!important}[class*="st-key-card_acc"]{margin-top:6px}
 [class*="st-key-menu_"] button{border:0!important;background:none!important;padding:4px 8px!important;min-height:36px;border-radius:0!important}
 [class*="st-key-menu_"] button p{font-size:15px;opacity:.65}[class*="st-key-menu_"] button:is([data-testid*="Active"],[aria-checked=true]){border-bottom:2px solid #c9a866!important}[class*="st-key-menu_"] button:is([data-testid*="Active"],[aria-checked=true]) p{opacity:1;font-weight:700}
 [class*="st-key-menu_"] [data-testid=stButtonGroup]>div,[class*="st-key-menu_"] [data-testid=stButtonGroup]{gap:2px 4px!important}[class*="st-key-menu_"] [role=radiogroup]{flex-wrap:nowrap!important;overflow-x:auto;scrollbar-width:none}
@@ -755,7 +755,14 @@ def save_rows(rows):
 
 def load_money():
     """계좌별 {계좌: [투자금액, 추가 투입금액, 0, 예수금 보정]}. load_rows가 함께 받아 둔 것"""
-    return {a: ((v if isinstance(v, list) else [v]) + [0, 0, 0, 0])[:4] for a, v in store_state()["money"].items()}
+    return {a: ((v if isinstance(v, list) else [v]) + [0, 0, 0, 0])[:4] for a, v in store_state()["money"].items() if a[0:1] != "@"}
+
+def made_accs(us):
+    """만들어 둔 계좌들 (종목이 없어도 목록에 보임)"""
+    return list(store_state()["money"].get("@us" if us else "@kr") or [])
+
+def save_made(us, accs):
+    save_money(load_money(), {"@us" if us else "@kr": sorted(set(accs))})
 
 def cash_left(rows, money):
     """계좌별 예수금 = 투자금액 + 추가 투입금액 - 총 매입 + 보정. 투자금액을 모르면 None.
@@ -767,10 +774,11 @@ def cash_left(rows, money):
         out[a] = round(base + extra - cost + fix) if base + extra or fix else None
     return out
 
-def save_money(money):
+def save_money(money, extra=None):
     if not store_state()["id"]:
         save_rows(load_rows()[0])
     state = store_state()
+    money = {**{k: v for k, v in state["money"].items() if k[0:1] == "@"}, **money, **(extra or {})}
     with state["lock"]:
         text = _box().encrypt(json.dumps(money, ensure_ascii=False).encode()).decode()
         _github("PATCH", f"/gists/{state['id']}", json={"files": {"money.txt": {"content": text}}})
@@ -1225,7 +1233,7 @@ def edit_stocks():
     slot = st.container()
     if said:
         slot.success(said)
-    with st.expander("종목 추가 · 고치기"):
+    with st.expander("증권사 추가"):
         if not GIST_TOKEN:
             st.markdown("**처음 한 번만** 저장 공간을 연결하면, 다음부터는 여기서 바로 추가할 수 있어요.\n\n"
                         "1. 아래 버튼을 눌러 GitHub 열쇠를 만들어요. **Expiration**은 No expiration, 체크는 **gist** 하나면 돼요.\n"
@@ -1239,118 +1247,207 @@ def edit_stocks():
         except StoreError as e:
             st.error(str(e))
             rows, broken = [], True
-        no = st.session_state.get("form_no", 0)
-        menu = ["한꺼번에"] if broken else ["추가", "고치기", "투자금액", "한꺼번에"]
-        what = st.radio("할 일", menu, horizontal=True, label_visibility="collapsed", key="edit_what")
-        if what == "추가":
-            try:
-                codes = load_codes()
-            except Exception:
-                codes = {}
-            with st.form(f"add_{no}", border=False):
-                if codes:
-                    name = st.selectbox("종목", sorted(codes), index=None, placeholder="종목 이름을 적고 골라요")
-                    code = codes.get(name, "")
-                else:
-                    name = st.text_input("종목 이름")
-                    code = st.text_input("종목코드 6자리", max_chars=6)
-                c1, c2 = st.columns(2)
-                qty = c1.number_input("수량 (주)", min_value=0, value=None, step=1, placeholder="예: 10")
-                avg = c2.number_input("산 가격 (원)", min_value=0, value=None, step=1, placeholder="예: 70000")
-                broker, account = pick_acc(rows)
-                go = st.form_submit_button("추가하기", type="primary", use_container_width=True)
-            st.caption("같은 계좌에 이미 있는 종목이면 수량을 더하고 평균 매수가를 다시 계산해요.")
-            if go:
-                name, code, acc = (name or "").strip(), (code or "").strip().upper(), join_acc(broker, account)
-                if not name or not qty or not avg:
-                    st.error("종목, 수량, 산 가격을 모두 적어 주세요.")
-                elif not broker:
-                    st.error("증권사를 골라 주세요.")
-                elif len(code) != 6:
-                    st.error("종목코드 6자리를 적어 주세요.")
-                else:
-                    old = next((x for x in rows if x["code"] == code and flat(x["acc"]) == flat(acc)), None)
-                    if old:
-                        total = old["qty"] + qty
-                        old["avg"] = round((old["qty"] * old["avg"] + qty * avg) / total, 2)
-                        old["qty"] = total
-                        store(rows, f"{name}을(를) 더했어요. 이제 {total:,.0f}주, 평균 {old['avg']:,.0f}원이에요.")
-                    else:
-                        store(rows + [{"name": name, "code": code, "qty": float(qty), "avg": float(avg), "acc": acc}], f"{name} {qty:,}주를 추가했어요.")
-        elif what == "고치기":
-            if not rows:
-                st.info("아직 종목이 없어요.")
-            else:
-                i = st.selectbox("고칠 종목", range(len(rows)), key=f"which_{no}",
-                                 format_func=lambda i: f"{rows[i]['name']} {rows[i]['qty']:,.0f}주, {split_acc(rows[i]['acc'])[0]} {acc_label(split_acc(rows[i]['acc'])[1])}")
-                x = rows[i]
-                with st.form(f"edit_{no}_{i}", border=False):
-                    c1, c2 = st.columns(2)
-                    qty = c1.number_input("수량 (주)", min_value=0.0, value=float(x["qty"]), step=1.0, format="%.0f")
-                    avg = c2.number_input("평균 매수가 (원)", min_value=0.0, value=float(x["avg"]), step=1.0, format="%.0f")
-                    broker, account = pick_acc(rows, x["acc"])
-                    c3, c4 = st.columns(2)
-                    keep = c3.form_submit_button("고친 내용 저장", type="primary", use_container_width=True)
-                    drop = c4.form_submit_button("이 종목 지우기", use_container_width=True)
-                if drop or (keep and qty == 0):
-                    store(rows[:i] + rows[i + 1:], f"{x['name']}을(를) 지웠어요.")
-                elif keep:
-                    if avg <= 0:
-                        st.error("평균 매수가를 적어 주세요.")
-                    else:
-                        rows[i] = {**x, "qty": qty, "avg": avg, "acc": join_acc(broker, account)}
-                        store(rows, f"{x['name']}을(를) 고쳤어요.")
-        elif what == "투자금액":
-            money = load_money()
-            accs = sorted({x["acc"] for x in rows} | set(money))
-            left = cash_left(rows, money)
-            st.caption("3000만, 1억 6천만처럼 적어도 돼요. 적힌 금액 뒤에 +200만이나 -50만을 붙이면 저절로 계산돼요. 예수금은 투자금액에서 총 매입을 빼서 저절로 계산돼요. 손절이나 익절을 했으면 증권사 앱의 예수금(D+2)으로 고쳐 주세요. 확정손익이 저절로 계산되고, 그 뒤로도 예수금이 저절로 바뀌어요.")
-            with st.form(f"money_{no}", border=False):
-                typed = {}
-                for a in accs:
-                    b, n = split_acc(a)
-                    st.markdown(f"**{html.escape(f'{b} {acc_label(n)}'.strip())}**")
-                    have, cols = money.get(a, [0, 0])[:2] + [max(left[a] or 0, 0)], st.columns(3)
-                    typed[a] = [cols[k].text_input(t, f"{have[k]:,.0f}" if have[k] else "", placeholder=hint, key=f"won_{no}_{k}_{a}")
-                                for k, (t, hint) in enumerate((("투자금액", "예: 30,000,000"), ("추가 투입금액", "예: 300만"), ("예수금 (자동)", "비워 두면 자동")))]
-                go = st.form_submit_button("저장하기", type="primary", use_container_width=True)
-            if go:
-                new = {a: [read_won(t) for t in v] for a, v in typed.items()}
-                wrong = [a for a, v in new.items() if None in v]
-                if wrong:
-                    st.error("금액을 읽지 못했어요: " + ", ".join(wrong))
-                else:
-                    keep = {}
-                    for a, (base, extra, cash) in new.items():
-                        old, fix = money.get(a, [0, 0, 0, 0]), 0
-                        auto = base + extra - sum(x["qty"] * x["avg"] for x in rows if x["acc"] == a)
-                        if not typed[a][2].strip():
-                            fix = 0  # 지우면 다시 자동
-                        elif cash != max(left[a] or 0, 0) or (old[3] and not old[0] + old[1]):
-                            fix = round(cash - auto)  # 실제 금액으로 맞춤
-                        else:
-                            fix = old[3]
-                        if base or extra or fix:
-                            keep[a] = [base, extra, 0, fix]
-                    try:
-                        save_money(keep)
-                    except StoreError as e:
-                        st.error(str(e))
-                    else:
-                        st.session_state.update(undo=None, said="금액을 저장했어요.", form_no=no + 1)
-                        st.rerun()
-        else:
-            with st.form(f"bulk_{no}", border=False):
-                text = st.text_area("자산노트에서 복사한 내용을 붙여넣으세요", height=150, help="주식 탭의 '실시간 대시보드용 종목 복사'")
-                go = st.form_submit_button("지금 목록을 이걸로 모두 바꾸기", type="primary", use_container_width=True)
-            if go:
-                new, bad = parse_stocks(text)
-                if bad or not new:
-                    st.error("읽지 못한 줄이 있어요: " + " / ".join(bad) if bad else "종목을 찾지 못했어요.")
-                else:
-                    store(new, f"{len(new)}종목으로 바꿨어요.")
+        if broken:
+            return
+        broker_form(False, rows)
         if st.session_state.get("undo") is not None and st.button("방금 바꾼 것 되돌리기", key="undo_go"):
             store(st.session_state["undo"], "되돌렸어요.")
+
+def broker_form(us, rows):
+    """증권사만 고르면 계좌가 생기고 바로 그 계좌 창이 열림"""
+    c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
+    broker = c1.selectbox("증권사", BROKERS, index=None, placeholder="증권사를 골라요", key=f"new_broker_{us}_{st.session_state.get('desk_no', 0)}")
+    if c2.button("만들기", key=f"new_broker_go_{us}", type="primary", use_container_width=True):
+        if not broker:
+            st.error("증권사를 골라 주세요.")
+            return
+        have = [x["acc"] for x in rows] + made_accs(us)
+        acc = next((a for a in have if split_acc(a)[0] == broker), None)
+        if not acc:
+            acc = join_acc(broker, "일반")
+            try:
+                save_made(us, made_accs(us) + [acc])
+            except StoreError as e:
+                st.error(str(e))
+                return
+        open_desk(us, acc)
+    st.caption("만든 뒤에는 아래 목록에서 **증권사 이름을 누르면** 종목을 추가하고 고칠 수 있어요.")
+
+def open_desk(us, acc, tab=None):
+    """계좌 창을 엶. 화면이 저절로 새로 고쳐져도 닫히지 않게 맨 바깥에서 그림"""
+    st.session_state.update(desk={"us": us, "acc": acc, "tab": tab}, desk_no=st.session_state.get("desk_no", 0) + 1)
+    st.rerun()
+
+def acc_head(us, acc, title, right="", more=""):
+    """계좌 이름 줄. 누르면 종목을 추가하고 고치는 창이 열림"""
+    key = hashlib.md5(f"{us}_{acc}_{title}".encode()).hexdigest()[:10]
+    with keyed(f"card_acc_{key}"):
+        st.markdown(f"<div style='display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:2px 10px;background:#94a3b822;border-radius:10px;padding:10px'>"
+                    f"<b style='font-size:16px'>{html.escape(title)} <span style='font-size:13px;font-weight:600;color:#8a6a2c;white-space:nowrap'>추가 · 고치기 ›</span></b>{right}{more}</div>", unsafe_allow_html=True)
+        if GIST_TOKEN and st.button(f"{title} 추가 고치기", key=f"acc_go_{key}"):
+            open_desk(us, acc)
+
+def empty_heads(us, rows, broker=None):
+    """아직 종목이 없는 계좌들의 이름 줄. broker가 없으면 종목이 하나도 없는 증권사만"""
+    used, seen = {flat(x["acc"]) for x in rows}, {split_acc(x["acc"])[0] for x in rows}
+    for a in made_accs(us):
+        b, n = split_acc(a)
+        if flat(a) not in used and (b == broker if broker else b not in seen):
+            acc_head(us, a, f"{b} {acc_label(n)}", "<span style='font-size:13px;opacity:.7'>아직 종목이 없어요</span>")
+
+def desk_view(us, first, tab):
+    """계좌 창: 계좌를 고르고 그 계좌의 종목만 추가하고 고침"""
+    try:
+        rows = load_rows()[0]
+        items = load_us() if us else rows
+    except StoreError as e:
+        st.error(str(e))
+        return
+    broker, no = split_acc(first)[0], st.session_state.get("desk_no", 0)
+    accs = sorted({a for a in [x["acc"] for x in items] + made_accs(us) + [first] if split_acc(a)[0] == broker})
+    names, acc = [split_acc(a)[1] for a in accs], first
+    if len(accs) > 1:
+        got = st.pills("계좌", names, default=split_acc(first)[1], format_func=acc_label, key=f"desk_acc_{no}", label_visibility="collapsed")
+        acc = accs[names.index(got)] if got in names else first
+    mine = [i for i, x in enumerate(items) if flat(x["acc"]) == flat(acc)]
+    menu = ["종목 추가"] + (["고치기"] if mine else []) + ((["모으기", "배당"] if mine else []) if us else ["투자금액"])
+    what = st.pills("할 일", menu, default=tab if tab in menu else menu[0], key=f"desk_tab_{no}_{len(menu)}", label_visibility="collapsed") or menu[0]
+    if us:
+        {"종목 추가": us_add, "고치기": us_edit, "모으기": plan_form, "배당": us_div}[what](items, mine, acc, no)
+    else:
+        {"종목 추가": kr_add, "고치기": kr_edit, "투자금액": kr_money}[what](items, mine, acc, no)
+    with st.expander("계좌 더 만들기 · 지우기"):
+        c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
+        try:
+            name = c1.selectbox(f"{broker}의 다른 계좌", [n for n in ACCOUNTS if n not in names], index=None, placeholder="고르거나 이름을 적어요", accept_new_options=True, key=f"desk_new_{no}")
+        except TypeError:  # 옛날 Streamlit
+            name = c1.selectbox(f"{broker}의 다른 계좌", [n for n in ACCOUNTS if n not in names], index=None, key=f"desk_new_{no}")
+        make = c2.button("만들기", key=f"desk_make_{no}", use_container_width=True)
+        drop = not mine and st.button(f"{acc_label(split_acc(acc)[1])} 지우기", key=f"desk_drop_{no}", use_container_width=True)
+        if mine:
+            st.caption("종목이 있는 계좌는 '고치기'에서 종목을 모두 지운 뒤에 지울 수 있어요.")
+        if make and not name:
+            st.error("계좌를 고르거나 이름을 적어 주세요.")
+        elif make or drop:
+            new = join_acc(broker, name) if make else acc
+            try:
+                save_made(us, [a for a in made_accs(us) if flat(a) != flat(new)] + ([new] if make else []))
+            except StoreError as e:
+                st.error(str(e))
+                return
+            if make:
+                open_desk(us, new)
+            st.rerun()
+
+def desk_dialog(desk):
+    title = split_acc(desk["acc"])[0] or "계좌"
+    st.dialog(title, width="large")(desk_view)(desk["us"], desk["acc"], desk["tab"])
+
+def kr_add(rows, mine, acc, no):
+    try:
+        codes = load_codes()
+    except Exception:
+        codes = {}
+    with st.form(f"add_{no}", border=False):
+        if codes:
+            name = st.selectbox("종목", sorted(codes), index=None, placeholder="종목 이름을 적고 골라요")
+            code = codes.get(name, "")
+        else:
+            name = st.text_input("종목 이름")
+            code = st.text_input("종목코드 6자리", max_chars=6)
+        c1, c2 = st.columns(2)
+        qty = c1.number_input("수량 (주)", min_value=0, value=None, step=1, placeholder="예: 10")
+        avg = c2.number_input("산 가격 (원)", min_value=0, value=None, step=1, placeholder="예: 70000")
+        go = st.form_submit_button("추가하기", type="primary", use_container_width=True)
+    st.caption("이미 있는 종목이면 수량을 더하고 평균 매수가를 다시 계산해요.")
+    if go:
+        name, code = (name or "").strip(), (code or "").strip().upper()
+        if not name or not qty or not avg:
+            st.error("종목, 수량, 산 가격을 모두 적어 주세요.")
+        elif len(code) != 6:
+            st.error("종목코드 6자리를 적어 주세요.")
+        else:
+            old = next((rows[i] for i in mine if rows[i]["code"] == code), None)
+            if old:
+                total = old["qty"] + qty
+                old["avg"] = round((old["qty"] * old["avg"] + qty * avg) / total, 2)
+                old["qty"] = total
+                store(rows, f"{name}을(를) 더했어요. 이제 {total:,.0f}주, 평균 {old['avg']:,.0f}원이에요.")
+            else:
+                store(rows + [{"name": name, "code": code, "qty": float(qty), "avg": float(avg), "acc": acc}], f"{acc}에 {name} {qty:,}주를 추가했어요.")
+
+def move_acc(items, us, acc, key):
+    """다른 계좌로 옮길 때 고르는 칸. 계좌가 하나뿐이면 안 보임"""
+    accs = sorted({x["acc"] for x in items} | set(made_accs(us)) | {acc})
+    return st.selectbox("계좌", accs, index=accs.index(acc), key=key) if len(accs) > 1 else acc
+
+def kr_edit(rows, mine, acc, no):
+    i = st.selectbox("고칠 종목", mine, key=f"which_{no}_{acc}", format_func=lambda i: f"{rows[i]['name']} {rows[i]['qty']:,.0f}주")
+    x = rows[i]
+    with st.form(f"edit_{no}_{i}", border=False):
+        c1, c2 = st.columns(2)
+        qty = c1.number_input("수량 (주)", min_value=0.0, value=float(x["qty"]), step=1.0, format="%.0f")
+        avg = c2.number_input("평균 매수가 (원)", min_value=0.0, value=float(x["avg"]), step=1.0, format="%.0f")
+        to = move_acc(rows, False, x["acc"], f"move_{no}_{i}")
+        c3, c4 = st.columns(2)
+        keep = c3.form_submit_button("고친 내용 저장", type="primary", use_container_width=True)
+        drop = c4.form_submit_button("이 종목 지우기", use_container_width=True)
+    if drop or (keep and qty == 0):
+        store(rows[:i] + rows[i + 1:], f"{x['name']}을(를) 지웠어요.")
+    elif keep:
+        if avg <= 0:
+            st.error("평균 매수가를 적어 주세요.")
+        else:
+            rows[i] = {**x, "qty": qty, "avg": avg, "acc": to}
+            store(rows, f"{x['name']}을(를) 고쳤어요.")
+
+def kr_money(rows, mine, acc, no):
+    money, left = load_money(), cash_left(rows, load_money()).get(acc)
+    old = money.get(acc, [0, 0, 0, 0])
+    have = [old[0], old[1], max(left or 0, 0)]
+    with st.form(f"money_{no}_{acc}", border=False):
+        typed = [st.text_input(t, f"{have[k]:,.0f}" if have[k] else "", placeholder=hint, key=f"won_{no}_{k}_{acc}")
+                 for k, (t, hint) in enumerate((("투자금액", "예: 30,000,000"), ("추가 투입금액", "예: 300만"), ("예수금 (자동)", "비워 두면 자동")))]
+        go = st.form_submit_button("저장하기", type="primary", use_container_width=True)
+    st.caption("3000만, 1억 6천만처럼 적어도 돼요. 적힌 금액 뒤에 +200만이나 -50만을 붙이면 저절로 계산돼요. 예수금이 증권사 앱과 다르면 실제 금액을 적어 주세요. 그 뒤로는 저절로 맞춰져요.")
+    if go:
+        base, extra, cash = new = [read_won(t) for t in typed]
+        if None in new:
+            st.error("금액을 읽지 못했어요. 숫자나 3000만처럼 적어 주세요.")
+            return
+        auto = base + extra - sum(rows[i]["qty"] * rows[i]["avg"] for i in mine)
+        if not typed[2].strip():
+            fix = 0  # 지우면 다시 자동
+        elif cash != have[2] or (old[3] and not old[0] + old[1]):
+            fix = round(cash - auto)  # 실제 금액으로 맞춤
+        else:
+            fix = old[3]
+        keep = {a: v for a, v in money.items() if a != acc}
+        if base or extra or fix:
+            keep[acc] = [base, extra, 0, fix]
+        try:
+            save_money(keep)
+        except StoreError as e:
+            st.error(str(e))
+        else:
+            st.session_state.update(undo=None, said=f"{acc}의 금액을 저장했어요.", form_no=st.session_state.get("form_no", 0) + 1)
+            st.rerun()
+
+def bulk_box():
+    """자산노트에서 복사한 목록으로 통째로 바꾸기. 거의 쓰지 않아서 맨 아래에 둠"""
+    if not GIST_TOKEN:
+        return
+    no = st.session_state.get("form_no", 0)
+    with st.expander("목록 통째로 바꾸기"):
+        with st.form(f"bulk_{no}", border=False):
+            text = st.text_area("자산노트에서 복사한 내용을 붙여넣으세요", height=150, help="주식 탭의 '실시간 대시보드용 종목 복사'")
+            go = st.form_submit_button("지금 목록을 이걸로 모두 바꾸기", type="primary", use_container_width=True)
+        if go:
+            new, bad = parse_stocks(text)
+            if bad or not new:
+                st.error("읽지 못한 줄이 있어요: " + " / ".join(bad) if bad else "종목을 찾지 못했어요.")
+            else:
+                store(new, f"{len(new)}종목으로 바꿨어요.")
 
 @st.cache_resource
 def price_box(group):
@@ -2431,7 +2528,9 @@ def show_live():
     if bad:
         st.warning("읽지 못한 줄이 있어요: " + " / ".join(bad))
     if not rows:
-        st.info("아직 종목이 없어요. 위의 '종목 추가 · 고치기'를 눌러 넣어 주세요.")
+        st.info("아직 종목이 없어요. 위의 '증권사 추가'에서 증권사를 고르고, 생긴 이름을 눌러 종목을 넣어 주세요.")
+        if GIST_TOKEN:
+            empty_heads(False, [])
         return
     money = load_money()
     prices = live_prices(tuple(sorted({r["code"] for r in rows if r["code"]})))
@@ -2450,6 +2549,7 @@ def show_live():
     text = note_text(rows, money, got)
     send_note(text)
     st.markdown(f"<span class='for-note' style='display:none'>{text}</span>", unsafe_allow_html=True)
+    whole = rows
     # 증권사 고르기, 한 증권사에 계좌가 여럿이면 계좌도 고르기
     by, brokers = "broker", sorted({r["broker"] for r in rows})
     if len(brokers) > 1:
@@ -2516,8 +2616,7 @@ def show_live():
             # 묶음이 하나면 위 합계와 같은 숫자라 이름만
             sums = (f"<span style='font-size:15px;margin-left:auto'>{v:,.0f}원 <b style='color:{color(gain)}'>{gain:+,.0f}원"
                     + (f" ({gain / c * 100:+.1f}%)" if c else "") + "</b></span>") if len(groups) > 1 else ""
-            st.markdown(f"<div style='display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 10px;background:#94a3b822;border-radius:10px;padding:8px 10px;margin-top:6px'>"
-                        f"<b style='font-size:16px'>{html.escape(title)}</b>{sums}{more}</div>", unsafe_allow_html=True)
+            acc_head(False, r["acc"], title, sums, more)
         name = html.escape(r["name"])
         info = f"{r['qty']:,.0f}주, 평균 {r['avg']:,.0f}원" + (f", {html.escape(acc_label(r['account']))}" if by == "broker" else "")
         if r["p"]:
@@ -2544,6 +2643,8 @@ def show_live():
                 flat_row = lambda y: {**y, "price": y["p"] and y["p"]["price"], "pct": y["p"] and y["p"]["pct"]}
                 every = [flat_row(y) for y in shown]
                 solo_open(every[shown.index(r)], "my", every)
+    if GIST_TOKEN:
+        empty_heads(False, whole, rows[0]["broker"] if len({x["broker"] for x in rows}) == 1 and by == "account" else None)
     miss = len(rows) - len(ok)
     st.caption(f"{dt.fromtimestamp(got, KST):%m월 %d일 %H:%M:%S} 기준, " + ("5초마다 새로 고침" if market_open() else "장이 닫혀 1분마다 새로 고침")
                + (f", 시세가 없는 {miss}종목은 합계에서 뺐어요" if miss else "") + ". 수수료와 세금은 빼지 않은 금액이에요."
@@ -3160,23 +3261,19 @@ def paste_records(items, text):
         count, total = count + len(days), total + sum(days.values())
     return len([s for s in hold if s not in lost]), count, total, sorted(lost)
 
-def plan_form(items, no):
+def plan_form(items, mine, acc, no):
     """종목마다 매일 모으는 금액을 한 화면에서 고름"""
-    brokers = sorted({split_acc(x["acc"])[0] or "증권사 미기재" for x in items})
-    last = split_acc(st.session_state.get("us_acc", ""))[0]
-    pick = st.pills("증권사", brokers, default=last if last in brokers else brokers[0], key=f"pf_b_{no}") or brokers[0]
-    every = st.pills("모든 종목을 한 번에", ["1,000원", "2,000원", "3,000원"], key=f"pf_all_{no}_{pick}")
+    every = st.pills("모든 종목을 한 번에", ["1,000원", "2,000원", "3,000원"], key=f"pf_all_{no}_{acc}")
     now = grown_us(items)[0]
-    with st.form(f"pf_{no}_{pick}_{every}", border=False):
+    with st.form(f"pf_{no}_{acc}_{every}", border=False):
         chosen = {}
-        for i, x in enumerate(items):
-            if (split_acc(x["acc"])[0] or "증권사 미기재") != pick:
-                continue
+        for i in mine:
+            x = items[i]
             live, options = x["on"] and x["amount"], ["안 함", "1,000원", "2,000원", "3,000원"]
             old = "안 함" if not live else f"{x['amount']:,.0f}원" if x["kind"] == "krw" else plan_text(x)
             if old not in options:
                 options.append(old)
-            got = st.pills(f"{us_title(x)[0]} ({qty_text(round(now[i]['qty'], 4))}주)", options, default=every or old, key=f"pf_{no}_{pick}_{every}_{i}")
+            got = st.pills(f"{us_title(x)[0]} ({qty_text(round(now[i]['qty'], 4))}주)", options, default=every or old, key=f"pf_{no}_{acc}_{every}_{i}")
             if got and got != old:
                 chosen[i] = 0 if got == "안 함" else float(got.replace(",", "").rstrip("원"))
         go = st.form_submit_button("모으는 금액 저장", type="primary", use_container_width=True)
@@ -3192,8 +3289,8 @@ def plan_form(items, no):
                 x.update(amount=amount, kind="krw")
                 x.pop("fresh", None)
             items[i] = x
-        day = sum(x["amount"] for x in items if x["on"] and x["kind"] == "krw" and (split_acc(x["acc"])[0] or "증권사 미기재") == pick)
-        store_us(items, f"{pick}에서 매일 {day:,.0f}원씩 모으는 것으로 저장했어요.")
+        day = sum(items[i]["amount"] for i in mine if items[i]["on"] and items[i]["kind"] == "krw")
+        store_us(items, f"{acc}에서 매일 {day:,.0f}원씩 모으는 것으로 저장했어요.")
 
 def div_net(x, month=None):
     """받은 배당(달러, 세금 뺀 것). month가 있으면 그 달만. 아직 안 들어온 것은 빼고 셈"""
@@ -3263,141 +3360,142 @@ def us_avg(avg, code):
     p = client.get_price(code) if client.authenticate() else None
     return avg / p["fx"] if p and p.get("fx") and avg > p["price"] * 100 else avg
 
+def us_add(items, mine, acc, no):
+    used = [f"{x['name']} · {x['sym']}" for x in items]
+    options = list(dict.fromkeys(used + [f"{k} · {v}" for k, v in US_FAMOUS.items()]))
+    with st.form(f"us_add_{no}", border=False):
+        try:
+            text = st.selectbox("종목", options, index=None, placeholder="고르거나 티커를 적어요 (예: NVDA)", accept_new_options=True)
+        except TypeError:  # 옛날 Streamlit
+            text = st.text_input("종목 (티커)", placeholder="예: NVDA")
+        c1, c2 = st.columns([2, 1])
+        amount = c1.number_input("매일 모으는 금액", min_value=0.0, value=None, step=1.0, format="%g", placeholder="예: 10000")
+        unit = c2.selectbox("단위", list(US_UNITS))
+        c3, c4 = st.columns(2)
+        qty = c3.number_input("지금 가진 수량 (주)", min_value=0.0, value=None, step=0.000001, format="%.6f", placeholder="예: 1.234567")
+        avg = c4.number_input("평균 매수가", min_value=0.0, value=None, step=0.01, format="%.4f", placeholder="달러나 원")
+        go = st.form_submit_button("추가하기", type="primary", use_container_width=True)
+    st.caption("수량은 소수점까지 그대로 적어요. 오늘 처음 모으기 시작했으면 비워 두세요. 평균 매수가는 달러로 적고, 앱에 원화로만 나오면 원화로 적어도 돼요.")
+    if go:
+        try:
+            codes = load_us_codes()
+        except Exception:
+            st.error("미국 종목 목록을 받지 못했어요. 잠시 뒤 다시 해 주세요.")
+            return
+        found, name = find_us(text, codes)
+        if not text:
+            st.error("종목을 골라 주세요.")
+        elif not found:
+            st.error("그 종목을 찾지 못했어요. 티커로 적어 주세요. 예: 엔비디아는 NVDA")
+        elif len(found) > 1:
+            st.warning("여러 종목이 있어요. 이 가운데 티커를 적어 주세요: " + ", ".join(f"{codes[s][1]} {s}" for s in found[:8]))
+        elif bool(qty) != bool(avg):
+            st.error("수량과 평균 매수가는 둘 다 적거나 둘 다 비워 주세요.")
+        elif not amount and not qty:
+            st.error("매일 모으는 금액이나 지금 가진 수량을 적어 주세요.")
+        elif any(x["sym"] == found[0] and flat(x["acc"]) == flat(acc) for x in items):
+            st.error("이 계좌에 이미 있는 종목이에요. '고치기'에서 바꿔 주세요.")
+        else:
+            x = {"sym": found[0], "exch": codes[found[0]][0], "name": name, "acc": acc, "qty": float(qty or 0), "cost": 0.0,
+                 "since": us_day(True), "amount": float(amount or 0), "kind": US_UNITS[unit], "on": bool(amount)}
+            x["cost"] = x["qty"] * us_avg(avg, us_code(x)) if qty else 0.0
+            st.session_state["us_acc"] = acc  # 다음 추가 때 같은 계좌가 골라져 있게
+            store_us(items + [x], f"{acc}에 {name}을(를) 추가했어요. {plan_text(x)}")
+
+def us_edit(items, mine, acc, no):
+    now = grown_us(items)[0]
+    i = st.selectbox("고칠 종목", mine, key=f"us_which_{no}_{acc}", format_func=lambda i: " ".join(us_title(items[i])))
+    old, x = items[i], now[i]
+    avg0 = round(x["cost"] / x["qty"], 4) if x["qty"] else 0.0
+    with st.form(f"us_edit_{no}_{i}", border=False):
+        c1, c2 = st.columns([2, 1])
+        amount = c1.number_input("매일 모으는 금액", min_value=0.0, value=float(x["amount"]), step=1.0, format="%g")
+        unit = c2.selectbox("단위", list(US_UNITS), index=list(US_UNITS.values()).index(x["kind"]))
+        on = st.toggle("모으는 중 (끄면 잠시 쉬기)", value=x["on"])
+        c3, c4 = st.columns(2)
+        qty = c3.number_input("수량 (주)", min_value=0.0, value=round(float(x["qty"]), 6), step=0.000001, format="%.6f")
+        avg = c4.number_input("평균 매수가", min_value=0.0, value=avg0, step=0.01, format="%.4f")
+        to = move_acc(items, True, x["acc"], f"us_move_{no}_{i}")
+        c5, c6 = st.columns(2)
+        keep = c5.form_submit_button("고친 내용 저장", type="primary", use_container_width=True)
+        drop = c6.form_submit_button("이 종목 지우기", use_container_width=True)
+    st.caption("수량과 평균 매수가는 저절로 계산한 값이에요. 가끔 증권사 앱의 숫자로 고쳐 주시면 정확해져요.")
+    if drop:
+        store_us(items[:i] + items[i + 1:], f"{x['name']}을(를) 지웠어요.")
+    elif keep:
+        changed = abs(qty - round(x["qty"], 6)) > 1e-9 or abs(avg - avg0) > 1e-9
+        if qty and not avg:
+            st.error("평균 매수가를 적어 주세요.")
+        else:
+            new = {**old, "amount": float(amount), "kind": US_UNITS[unit], "on": bool(on and amount), "acc": to,
+                   "qty": x["qty"], "cost": x["cost"], "since": x["last"]}
+            new.pop("fresh", None)
+            if changed:
+                new.update(qty=float(qty), cost=qty * us_avg(avg, us_code(x)) if avg != avg0 else qty * avg0, since=us_day(True))
+            elif not (old["on"] and old["amount"]) and not old.get("fresh"):
+                new["since"] = us_day(True)  # 쉬던 날은 모으지 않은 것으로
+            store_us(items[:i] + [new] + items[i + 1:], f"{x['name']}을(를) 고쳤어요.")
+
+def us_div(items, mine, acc, no):
+    st.caption("배당금은 저절로 찾아서 더해요. 지난 배당도 넣으려면 가지고 있던 기간을 고르세요. 지금 수량으로 어림해 더해요. "
+               "증권사 앱에 받은 배당금 합계가 나오면 기간은 그대로 두고 아래 칸에 달러로 적는 게 더 정확해요.")
+    with st.form(f"us_div_{no}_{acc}", border=False):
+        typed = []
+        for i in mine:
+            x = items[i]
+            st.markdown(f"**{html.escape(us_title(x)[0])}**")
+            c1, c2 = st.columns(2)
+            typed.append((c1.selectbox("지난 배당 더하기", [f"{x['dfrom'][:4]}.{x['dfrom'][4:6]}.{x['dfrom'][6:]}부터 (지금)", *DIV_BACK], key=f"ud_{no}_{i}"),
+                          c2.number_input("전에 받은 배당금 ($, 세후)", min_value=0.0, value=float(x["dbase"]) or None, step=0.01, format="%.2f", key=f"ub_{no}_{i}")))
+        go = st.form_submit_button("배당 설정 저장", type="primary", use_container_width=True)
+    if go:
+        for x, (day, base) in zip([items[i] for i in mine], typed):
+            if day in DIV_BACK:
+                x["dfrom"] = (dt.now(NEW_YORK) - datetime.timedelta(days=DIV_BACK[day])).strftime("%Y%m%d")
+            x["dbase"] = float(base or 0)
+            x["divs"] = {d: v for d, v in x["divs"].items() if d > x["dfrom"]}
+        store_us(items, "배당 설정을 저장했어요. 지난 배당은 1분 안에 저절로 더해져요.")
+
 @st.fragment
 def edit_us():
     said = st.session_state.pop("us_said", None)
     slot = st.container()  # 알림이 생겨도 펼친 칸이 닫히지 않게
     if said:
         slot.success(said)
-    with st.expander("추가 · 고치기 · 배당"):
+    with st.expander("증권사 추가"):
         try:
-            items, kr = load_us(), load_rows()[0]
+            broker_form(True, load_us())
+        except StoreError as e:
+            st.error(str(e))
+        if st.session_state.get("us_undo") is not None and st.button("방금 바꾼 것 되돌리기", key="us_undo_go"):
+            store_us(st.session_state["us_undo"], "되돌렸어요.")
+
+@st.fragment
+def paste_box():
+    """받은 글을 그대로 붙여넣는 칸"""
+    with st.expander("기록 붙여넣기"):
+        try:
+            items, no = load_us(), st.session_state.get("us_no", 0)
         except StoreError as e:
             st.error(str(e))
             return
-        no = st.session_state.get("us_no", 0)
-        if st.session_state.get("us_next"):
-            st.session_state["us_what"] = st.session_state.pop("us_next")
-        what = st.radio("할 일", ["추가", "고치기", "모으기", "배당"], horizontal=True, label_visibility="collapsed", key="us_what") if items else "추가"
-        if what == "추가":
-            used = [f"{x['name']} · {x['sym']}" for x in items]
-            options = list(dict.fromkeys(used + [f"{k} · {v}" for k, v in US_FAMOUS.items()]))
-            with st.form(f"us_add_{no}", border=False):
+        with st.form(f"us_real_{no}", border=False):
+            text = st.text_area("증권사 기록 붙여넣기 (종목, 배당)", placeholder="토스증권\n2026-12-28 CONY 0.30", height=120, key=f"us_paste_{no}")
+            if st.form_submit_button("붙여넣은 기록 저장", type="primary", use_container_width=True):
                 try:
-                    text = st.selectbox("종목", options, index=None, placeholder="고르거나 티커를 적어요 (예: NVDA)", accept_new_options=True)
-                except TypeError:  # 옛날 Streamlit
-                    text = st.text_input("종목 (티커)", placeholder="예: NVDA")
-                broker, account = pick_acc(items + kr, st.session_state.get("us_acc", ""))
-                c1, c2 = st.columns([2, 1])
-                amount = c1.number_input("매일 모으는 금액", min_value=0.0, value=None, step=1.0, format="%g", placeholder="예: 10000")
-                unit = c2.selectbox("단위", list(US_UNITS))
-                c3, c4 = st.columns(2)
-                qty = c3.number_input("지금 가진 수량 (주)", min_value=0.0, value=None, step=0.000001, format="%.6f", placeholder="예: 1.234567")
-                avg = c4.number_input("평균 매수가", min_value=0.0, value=None, step=0.01, format="%.4f", placeholder="달러나 원")
-                go = st.form_submit_button("추가하기", type="primary", use_container_width=True)
-            st.caption("수량은 소수점까지 그대로 적어요. 오늘 처음 모으기 시작했으면 비워 두세요. 평균 매수가는 달러로 적고, 앱에 원화로만 나오면 원화로 적어도 돼요.")
-            if go:
-                try:
-                    codes = load_us_codes()
-                except Exception:
-                    st.error("미국 종목 목록을 받지 못했어요. 잠시 뒤 다시 해 주세요.")
-                    return
-                found, name = find_us(text, codes)
-                acc = join_acc(broker, account)
-                if not text:
-                    st.error("종목을 골라 주세요.")
-                elif not found:
-                    st.error("그 종목을 찾지 못했어요. 티커로 적어 주세요. 예: 엔비디아는 NVDA")
-                elif len(found) > 1:
-                    st.warning("여러 종목이 있어요. 이 가운데 티커를 적어 주세요: " + ", ".join(f"{codes[s][1]} {s}" for s in found[:8]))
-                elif not broker:
-                    st.error("증권사를 골라 주세요.")
-                elif bool(qty) != bool(avg):
-                    st.error("수량과 평균 매수가는 둘 다 적거나 둘 다 비워 주세요.")
-                elif not amount and not qty:
-                    st.error("매일 모으는 금액이나 지금 가진 수량을 적어 주세요.")
-                elif any(x["sym"] == found[0] and flat(x["acc"]) == flat(acc) for x in items):
-                    st.error("이 계좌에 이미 있는 종목이에요. '고치기'에서 바꿔 주세요.")
+                    kinds, count, total, lost = paste_records(items, text)
+                except ValueError as e:
+                    st.error(str(e))
                 else:
-                    x = {"sym": found[0], "exch": codes[found[0]][0], "name": name, "acc": acc, "qty": float(qty or 0), "cost": 0.0,
-                         "since": us_day(True), "amount": float(amount or 0), "kind": US_UNITS[unit], "on": bool(amount)}
-                    x["cost"] = x["qty"] * us_avg(avg, us_code(x)) if qty else 0.0
-                    st.session_state["us_acc"] = acc  # 다음 추가 때 같은 계좌가 골라져 있게
-                    store_us(items + [x], f"{acc}에 {name}을(를) 추가했어요. {plan_text(x)}")
-        elif what == "모으기":
-            plan_form(items, no)
-        elif what == "배당":
-            with st.form(f"us_real_{no}", border=False):
-                text = st.text_area("증권사 기록 붙여넣기 (종목, 배당)", placeholder="토스증권\n2026-12-28 CONY 0.30", height=120, key=f"us_paste_{no}")
-                if st.form_submit_button("붙여넣은 기록 저장", type="primary", use_container_width=True):
-                    try:
-                        kinds, count, total, lost = paste_records(items, text)
-                    except ValueError as e:
-                        st.error(str(e))
+                    gone = f" 못 넣은 종목: {', '.join(lost)}." if lost else ""
+                    if kinds:
+                        st.session_state.update(desk={"us": True, "acc": join_acc(split_acc(text.strip().splitlines()[0])[0], "일반"), "tab": "모으기"}, desk_no=st.session_state.get("desk_no", 0) + 1)
+                    if kinds or count:
+                        store_us(items, (f"{kinds}종목을 등록했어요. " if kinds else "") + (f"실제 배당 {count}건, 세후 ${total:,.2f}를 넣었어요." if count else "")
+                                 + gone + (" 열린 창에서 모으는 금액을 골라 주세요." if kinds else ""))
                     else:
-                        gone = f" 못 넣은 종목: {', '.join(lost)}." if lost else ""
-                        if kinds:
-                            st.session_state.update(us_next="모으기", us_acc=text.strip().splitlines()[0])
-                        if kinds or count:
-                            store_us(items, (f"{kinds}종목을 등록했어요. " if kinds else "") + (f"실제 배당 {count}건, 세후 ${total:,.2f}를 넣었어요." if count else "")
-                                     + gone + (" 이제 아래에서 모으는 금액을 골라 주세요." if kinds else ""))
-                        else:
-                            st.error("넣을 내용을 찾지 못했어요." + gone)
-            st.caption("붙여넣은 배당은 그 금액을 쓰고, 그 뒤 배당은 저절로 더해요. 같은 것을 두 번 넣어도 겹치지 않아요.")
-            st.divider()
-            st.caption("배당금은 저절로 찾아서 더해요. 지난 배당도 넣으려면 가지고 있던 기간을 고르세요. 지금 수량으로 어림해 더해요. "
-                       "증권사 앱에 받은 배당금 합계가 나오면 기간은 그대로 두고 아래 칸에 달러로 적는 게 더 정확해요.")
-            with st.form(f"us_div_{no}", border=False):
-                typed = []
-                for i, x in enumerate(items):
-                    st.markdown(f"**{html.escape(us_title(x)[0])}** {html.escape(split_acc(x['acc'])[0])}")
-                    c1, c2 = st.columns(2)
-                    typed.append((c1.selectbox("지난 배당 더하기", [f"{x['dfrom'][:4]}.{x['dfrom'][4:6]}.{x['dfrom'][6:]}부터 (지금)", *DIV_BACK], key=f"ud_{no}_{i}"),
-                                  c2.number_input("전에 받은 배당금 ($, 세후)", min_value=0.0, value=float(x["dbase"]) or None, step=0.01, format="%.2f", key=f"ub_{no}_{i}")))
-                go = st.form_submit_button("배당 설정 저장", type="primary", use_container_width=True)
-            if go:
-                for x, (day, base) in zip(items, typed):
-                    if day in DIV_BACK:
-                        x["dfrom"] = (dt.now(NEW_YORK) - datetime.timedelta(days=DIV_BACK[day])).strftime("%Y%m%d")
-                    x["dbase"] = float(base or 0)
-                    x["divs"] = {d: v for d, v in x["divs"].items() if d > x["dfrom"]}
-                store_us(items, "배당 설정을 저장했어요. 지난 배당은 1분 안에 저절로 더해져요.")
-        else:
-            now = grown_us(items)[0]
-            i = st.selectbox("고칠 종목", range(len(items)), key=f"us_which_{no}",
-                             format_func=lambda i: f"{items[i]['name']}, {split_acc(items[i]['acc'])[0]} {acc_label(split_acc(items[i]['acc'])[1])}")
-            old, x = items[i], now[i]
-            avg0 = round(x["cost"] / x["qty"], 4) if x["qty"] else 0.0
-            with st.form(f"us_edit_{no}_{i}", border=False):
-                c1, c2 = st.columns([2, 1])
-                amount = c1.number_input("매일 모으는 금액", min_value=0.0, value=float(x["amount"]), step=1.0, format="%g")
-                unit = c2.selectbox("단위", list(US_UNITS), index=list(US_UNITS.values()).index(x["kind"]))
-                on = st.toggle("모으는 중 (끄면 잠시 쉬기)", value=x["on"])
-                c3, c4 = st.columns(2)
-                qty = c3.number_input("수량 (주)", min_value=0.0, value=round(float(x["qty"]), 6), step=0.000001, format="%.6f")
-                avg = c4.number_input("평균 매수가", min_value=0.0, value=avg0, step=0.01, format="%.4f")
-                broker, account = pick_acc(items + kr, x["acc"])
-                c5, c6 = st.columns(2)
-                keep = c5.form_submit_button("고친 내용 저장", type="primary", use_container_width=True)
-                drop = c6.form_submit_button("이 종목 지우기", use_container_width=True)
-            st.caption("수량과 평균 매수가는 저절로 계산한 값이에요. 가끔 증권사 앱의 숫자로 고쳐 주시면 정확해져요.")
-            if drop:
-                store_us(items[:i] + items[i + 1:], f"{x['name']}을(를) 지웠어요.")
-            elif keep:
-                changed = abs(qty - round(x["qty"], 6)) > 1e-9 or abs(avg - avg0) > 1e-9
-                if qty and not avg:
-                    st.error("평균 매수가를 적어 주세요.")
-                else:
-                    new = {**old, "amount": float(amount), "kind": US_UNITS[unit], "on": bool(on and amount), "acc": join_acc(broker, account),
-                           "qty": x["qty"], "cost": x["cost"], "since": x["last"]}
-                    new.pop("fresh", None)
-                    if changed:
-                        new.update(qty=float(qty), cost=qty * us_avg(avg, us_code(x)) if avg != avg0 else qty * avg0, since=us_day(True))
-                    elif not (old["on"] and old["amount"]) and not old.get("fresh"):
-                        new["since"] = us_day(True)  # 쉬던 날은 모으지 않은 것으로
-                    store_us(items[:i] + [new] + items[i + 1:], f"{x['name']}을(를) 고쳤어요.")
-        if st.session_state.get("us_undo") is not None and st.button("방금 바꾼 것 되돌리기", key="us_undo_go"):
-            store_us(st.session_state["us_undo"], "되돌렸어요.")
+                        st.error("넣을 내용을 찾지 못했어요." + gone)
+        st.caption("붙여넣은 배당은 그 금액을 쓰고, 그 뒤 배당은 저절로 더해요. 같은 것을 두 번 넣어도 겹치지 않아요.")
 
 def us_open():
     now = dt.now(NEW_YORK)
@@ -3411,7 +3509,8 @@ def show_us():
         st.error(str(e))
         return
     if not saved:
-        st.info("아직 종목이 없어요. 위의 '추가 · 고치기 · 배당'를 눌러 넣어 주세요.")
+        st.info("아직 종목이 없어요. 위의 '증권사 추가'에서 증권사를 고르고, 생긴 이름을 눌러 종목을 넣어 주세요.")
+        empty_heads(True, [])
         return
     items, prices, fx, lost = grown_us(saved)
     if prices is None:
@@ -3475,9 +3574,8 @@ def show_us():
     for title, rows in sorted(groups.items(), key=lambda g: -worth(g[1])):
         if title:
             v, c = worth(rows) * fx, sum(x["cost"] for x in rows if x["p"]) * fx
-            st.markdown("<div style='display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 10px;background:#94a3b822;border-radius:10px;padding:8px 10px;margin-top:6px'>"
-                        f"<b style='font-size:16px'>{html.escape(title)}</b>" + (f"<span style='font-size:15px;margin-left:auto'>{v:,.0f}원 <b style='color:{color(v - c)}'>{v - c:+,.0f}원"
-                        + (f" ({(v / c - 1) * 100:+.1f}%)" if c else "") + "</b></span>" if len(groups) > 1 else "") + "</div>", unsafe_allow_html=True)
+            acc_head(True, rows[0]["acc"], title, f"<span style='font-size:15px;margin-left:auto'>{v:,.0f}원 <b style='color:{color(v - c)}'>{v - c:+,.0f}원"
+                     + (f" ({(v / c - 1) * 100:+.1f}%)" if c else "") + "</b></span>" if len(groups) > 1 else "")
         else:
             both = {}
             for x in rows:
@@ -3521,11 +3619,13 @@ def show_us():
                     every = [{"name": us_title(y)[0], "code": us_code(y), "avg": y["cost"] / y["qty"] if y["qty"] else 0, "qty": y["qty"],
                               "price": y["p"] and y["p"]["price"], "pct": y["p"] and y["p"]["pct"]} for y in listed]
                     solo_open(every[listed.index(x)], "us", every)
+    if not merge:
+        empty_heads(True, saved)
     log, now = sorted(((d, us_title(x)[0], x["broker"], f"{qty_text(q)}주 x ${a:.3f}" if a else "실제 입금액", net) for x in items for d, a, q, net in div_rows(x)), key=lambda p: p[0], reverse=True), dt.now(KST).strftime("%Y%m%d")
     late = sorted({x["name"] for x in items if us_dividends({x["sym"]: min(y["dfrom"] for y in saved if y["sym"] == x["sym"])})[x["sym"]] is None})
     with st.expander("배당금 내역"):
         if not log:
-            st.caption("아직 더해진 배당이 없어요. 배당락일이 지나면 저절로 나와요. 지난 배당은 '추가 · 고치기 · 배당'의 '배당'에서 기간을 고르면 더해져요.")
+            st.caption("아직 더해진 배당이 없어요. 배당락일이 지나면 저절로 나와요. 지난 배당은 증권사 이름을 누르고 '배당'에서 기간을 고르면 더해져요.")
         months = {}
         if late:
             st.caption(f"⏳ 배당 자료를 받는 중이에요: {', '.join(late)}. 10분이 지나도 그대로면 알려 주세요.")
@@ -3552,6 +3652,7 @@ def us_tab():
     if login("us"):
         edit_us()
         show_us()
+        paste_box()
 
 def copy_button():
     """전체 합계를 복사하는 버튼. 숫자는 아래 show_live가 화면에 숨겨 둔 글에서 읽어 늘 최신"""
@@ -3580,6 +3681,7 @@ def my_stocks_tab():
     if not NOTE_URL or note_box()["err"]:  # 저절로 보내므로 못 보낼 때만 복사 버튼을 보임
         copy_button()
     show_live()
+    bulk_box()
     way_button(False)
     change_password()
 
@@ -3701,6 +3803,9 @@ else:
         country(False)
     with us:
         country(True)
+    desk = st.session_state.pop("desk", None)
+    if desk and not solo and st.session_state.get("my_ok") == login_box()["round"]:
+        desk_dialog(desk)
 
 st.markdown("---")
 st.markdown("""
