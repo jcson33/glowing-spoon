@@ -2983,6 +2983,74 @@ def my_stocks_tab():
 MENU = ["내 주식", "실시간 조회", "BB3+MACD", "양·음선", "급등", "거래대금"]
 
 @st.fragment
+@st.cache_resource
+def name_box(us):
+    return {"list": [], "time": 0.0, "tried": 0.0, "busy": False, "lock": threading.Lock()}
+
+def search_names(us):
+    """조회 칸에 넣을 ["종목명 · 코드"]. 파일이 커서 뒤에서 받아 두고 화면은 기다리지 않게. 하루에 한 번 새로 받음"""
+    box = name_box(us)
+    with box["lock"]:
+        start = not box["busy"] and time.time() - box["time"] > 20 * 3600 and time.time() - box["tried"] > 20
+        if start:
+            box.update(busy=True, tried=time.time())
+    if start:
+        def work():
+            try:
+                if us:
+                    codes = load_us_codes()
+                    first = [f"{k} · {v}" for k, v in US_FAMOUS.items() if v in codes]
+                    done = set(US_FAMOUS.values())
+                    names = first + sorted(f"{v[1]} · {k}" for k, v in codes.items() if k not in done)
+                else:
+                    names = sorted(f"{k} · {v}" for k, v in load_codes().items())
+                if names:
+                    box.update(list=names, time=time.time())
+            except Exception:
+                pass  # 20초 뒤에 다시
+            finally:
+                box["busy"] = False
+        threading.Thread(target=work, daemon=True).start()
+    return box["list"]
+
+def search_code(us, text):
+    """고른 글자 -> (코드, 이름)"""
+    name, code = text.rsplit(" · ", 1)
+    if us:
+        return f"US:{load_us_codes()[code][0]}:{code}", name
+    return code, name
+
+@st.fragment(run_every=10)
+def search_result(us, code, name):
+    where = "ufind" if us else "find"
+    p = (live_prices((code,), where) or {}).get(code, (None, 0))[0]
+    result_cards(where, [{"code": code, "name": name, "price": p["price"] if p else 0, "pct": p["pct"] if p else 0, "none": not p,
+                          "sub": code.split(":")[-1] if p else "시세를 받는 중이에요"}])
+
+def search_pick(us):
+    """종목 조회 칸. 고르면 시세와 차트가 바로 펼쳐짐"""
+    where = "ufind" if us else "find"
+    names = search_names(us)
+    if not names:
+        st.selectbox("종목 조회", [], index=None, placeholder="🔍 종목 이름을 준비하는 중이에요", disabled=True, key=f"{where}_wait", label_visibility="collapsed")
+        return
+    if st.session_state.pop(f"{where}_waiting", False):
+        st.rerun()  # 준비가 끝나면 화면을 한 번 새로 그려 저절로 새로 고치기를 멈춤
+    def opened():
+        text = st.session_state.get(f"{where}_text")
+        st.session_state[f"open_{where}"] = search_code(us, text)[0] if text else None
+    text = st.selectbox("종목 조회", names, index=None, placeholder="🔍 종목 조회 (예: " + ("엔비디아, NVDA)" if us else "삼성전자, 005930)"),
+                        key=f"{where}_text", on_change=opened, label_visibility="collapsed")
+    if text:
+        search_result(us, *search_code(us, text))
+
+def search_box(us):
+    ready = bool(search_names(us))
+    if not ready:
+        st.session_state["ufind_waiting" if us else "find_waiting"] = True
+    with keyed(f"search_{'us' if us else 'kr'}"):
+        st.fragment(search_pick, run_every=None if ready else 2)(us)
+
 def country(us):
     """한국, 미국 화면. 아래 메뉴에서 고른 것만 그림"""
     where = "us" if us else "kr"
@@ -2992,6 +3060,7 @@ def country(us):
             st.session_state[key] = st.session_state[key] or st.session_state.get(key + "_was", MENU[0])
             st.session_state[key + "_was"] = st.session_state[key]
         pick = st.pills("메뉴", MENU, default=MENU[0], key=key, label_visibility="collapsed", on_change=keep)
+    search_box(us)
     if pick == "실시간 조회":
         hot_tab(us)
     elif pick == "BB3+MACD":
