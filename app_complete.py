@@ -39,9 +39,13 @@ st.markdown("""<style>
 [class*="st-key-card_"] .stButton,[class*="st-key-card_"] .stButton>*{height:100%;width:100%}
 [class*="st-key-card_"] .stButton button{height:100%;width:100%;opacity:0;cursor:pointer}
 [data-testid="stLayoutWrapper"]:has(>.st-key-home_link){height:0!important;margin-bottom:-1rem;overflow:visible}
-.st-key-solo{position:fixed!important;inset:0;z-index:999991;background:#fff;overflow-y:auto;overscroll-behavior:contain;width:auto!important;height:auto!important;max-width:none!important;box-sizing:border-box;flex-wrap:nowrap!important;gap:8px!important;padding:12px max(12px,calc(50vw - 560px)) 92px}
-.st-key-solo>*{flex-shrink:0!important}.st-key-solo iframe{height:calc(100dvh - 158px)!important;min-height:430px;display:block}.st-key-solo [data-testid=stElementContainer]:has(>iframe),.st-key-solo [data-testid=stElementContainer]:has(>*>iframe),.st-key-solo :has(>iframe){height:auto!important;min-height:0!important}
-.st-key-solo_back{position:fixed!important;left:16px;bottom:16px;z-index:999992;width:auto!important}.st-key-solo_back button{min-height:52px;padding:0 22px 0 18px;border-radius:26px;border:1px solid #dcdcd7;background:#fff;box-shadow:0 4px 14px rgb(0 0 0/.18)}.st-key-solo_back button p{font-size:17px;font-weight:700;color:#8a6a2c}
+[class*="st-key-solo_page"]{position:fixed!important;inset:0;z-index:999991;background:#fff;overflow-y:auto;overscroll-behavior:contain;width:auto!important;height:auto!important;max-width:none!important;box-sizing:border-box;flex-wrap:nowrap!important;gap:6px!important;padding:12px max(12px,calc(50vw - 560px)) 84px}
+[class*="st-key-solo_page"]>*{flex-shrink:0!important}[class*="st-key-solo_page"] iframe,[class*="st-key-solo_page"] [data-testid=stElementContainer]:has(>iframe),[class*="st-key-solo_page"] :has(>iframe){flex:none!important;height:calc(100dvh - 204px)!important;min-height:380px!important;display:block}
+[class*="st-key-solo_page"] [data-testid=stElementContainer]:has(.solo_hide),[class*="st-key-solo_page"]>[data-testid=stLayoutWrapper]:has(.solo_hide){position:absolute!important;height:0!important}
+[class*="st-key-solo_page"]::after{content:"";position:fixed;left:0;right:0;bottom:0;height:76px;background:#fff;border-top:1px solid #ecece8}
+[class*="st-key-solo_back"],[class*="st-key-solo_next"]{position:fixed!important;bottom:12px;z-index:999992;width:auto!important}[class*="st-key-solo_back"]{left:16px}[class*="st-key-solo_next"]{left:112px}
+:is([class*="st-key-solo_back"],[class*="st-key-solo_next"]) button{min-height:52px;padding:0 18px;border-radius:26px;border:1px solid #dcdcd7;background:#fff;box-shadow:0 4px 14px rgb(0 0 0/.18);white-space:nowrap}:is([class*="st-key-solo_back"],[class*="st-key-solo_next"]) button p{font-size:17px;font-weight:700;color:#8a6a2c}
+[class*="st-key-solo_next"] button,[class*="st-key-solo_next"] button:is(:hover,:focus,:active){background:#c9a866!important;border-color:#c9a866!important}[class*="st-key-solo_next"] button p{color:#17130a}
 .st-key-home_link{position:fixed!important;left:16px;bottom:16px;z-index:90;width:auto!important}.st-key-home_link>*,.st-key-home_link [data-testid=stElementContainer]{width:auto!important}
 .st-key-home_link a{min-height:52px!important;padding:0 22px 0 18px!important;border-radius:26px!important;border:1px solid #dcdcd7!important;background:#fff!important;box-shadow:0 4px 14px rgb(0 0 0/.18)}.st-key-home_link a p{font-size:17px!important;font-weight:700;color:#8a6a2c}
 [data-testid="stLayoutWrapper"]:has(>.st-key-shot_box){height:0!important;margin-bottom:-1rem;overflow:visible;z-index:5;pointer-events:none}
@@ -1749,9 +1753,9 @@ def chart_feed(code, key):
     df, _ = chart_data(code)
     if df is not None:
         mins, quarter = minute_text(code, df['date'].tolist())
-        st.markdown(f"<span class='ch{key}' style='display:none'>{past_days(code)}</span><span class='cm{key}' style='display:none'>{mins}</span><span class='cq{key}' style='display:none'>{quarter}</span><span class='cn{key}' style='display:none'>{day_text(df.to_dict('records'))}</span>", unsafe_allow_html=True)
+        st.markdown(f"<span class='ch{key}' style='display:none'>{past_days(code)}</span><i class='solo_hide'></i><span class='cm{key}' style='display:none'>{mins}</span><span class='cq{key}' style='display:none'>{quarter}</span><span class='cn{key}' style='display:none'>{day_text(df.to_dict('records'))}</span>", unsafe_allow_html=True)
 
-def draw_chart(row, where="my"):
+def draw_chart(row, where="my", token=""):
     df, sig = chart_data(row["code"])
     if df is None:
         st.info("차트를 불러오지 못했어요. 잠시 뒤 종목을 다시 눌러 주세요.")
@@ -1760,7 +1764,7 @@ def draw_chart(row, where="my"):
     money = lambda v: f"${v:,.2f}" if usd else f"{v:,.0f}원"
     key = hashlib.md5(f"{where}_{row['code']}".encode()).hexdigest()[:10]
     avg = round(float(row.get("avg") or 0), 4 if usd else 0)
-    frame(CHART_PAGE.replace("__KEY__", key).replace("__AVG__", f"{avg:.4f}").replace("__DEC__", "2" if usd else "0").replace("__MODE__", "y" if where in ("yang", "uyang") else "b" if where in ("bb3", "ubb3", "bb3b", "ubb3b") else ""), 666)
+    frame(CHART_PAGE.replace("__KEY__", key).replace("__AVG__", f"{avg:.4f}").replace("__DEC__", "2" if usd else "0").replace("__MODE__", "y" if where in ("yang", "uyang") else "b" if where in ("bb3", "ubb3", "bb3b", "ubb3b") else "").replace("__TOK__", token), 666)
     chart_feed(row["code"], key)
     tip = ("분봉은 한국 시간이에요. " if usd else "") + "양·음선의 황금색 화살표는 양선이 음선을 위로 통과한 날, BB3의 빨강 화살표는 MACD 골든크로스예요. 두 손가락으로 벌리면 커지고, 옆으로 밀면 예전 차트가 나와요."
     if sig is None or df["signal"].isna().all():
@@ -1779,14 +1783,14 @@ CHART_PAGE = r"""<!doctype html><meta charset="utf-8"><meta name="viewport" cont
 select,button{height:34px;background:none;color:var(--i);font:600 16px inherit;font-family:inherit;cursor:pointer}select{border:1px solid var(--l);border-radius:9px;padding:0 6px;max-width:92px}select option{color:#15171a;background:#fff}
 button{border:0;padding:0 11px;font-size:14px;color:var(--s)}button.on{background:var(--g);color:var(--w)}select:focus-visible,button:focus-visible{outline:2px solid var(--g);outline-offset:-2px}
 #t{height:38px;line-height:18px;color:var(--s);font-size:12px;overflow:hidden;white-space:nowrap}#t b{color:var(--i);font-size:15px}#z{color:var(--s);font-size:10px;text-align:right;opacity:.7}
-#w{position:relative}#c{height:calc(100vh - 98px);min-height:330px;touch-action:pan-y}.n{position:absolute;left:4px;z-index:3;pointer-events:none;font-size:12px;font-weight:700;white-space:nowrap;line-height:16px}.n span{margin-right:7px}#m{color:var(--s);padding:20px 4px}</style>
+#w{position:relative}#c{height:calc(100vh - 98px);min-height:270px;touch-action:pan-y}.n{position:absolute;left:4px;z-index:3;pointer-events:none;font-size:12px;font-weight:700;white-space:nowrap;line-height:16px}.n span{margin-right:7px}#m{color:var(--s);padding:20px 4px}</style>
 <div class="b"><select id="u" aria-label="봉 종류"><option value="d">일봉</option><option value="w">주봉</option><option value="m">월봉</option><option value="n">3분</option><option value="q">15분</option><option value="h">60분</option></select><select id="r" aria-label="보는 기간"></select><div id="k"><button data-k="b">BB3</button><button data-k="y">양·음선</button></div></div>
 <div id="t"></div><div id="w"><div id="c"></div><div class="n" id="n0"></div><div class="n" id="n1"></div><div class="n" id="n2"></div><div class="n" id="n3"></div></div><div id="z">차트 도구: TradingView Lightweight Charts™</div>
 <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.0.8/dist/lightweight-charts.standalone.production.js" integrity="sha384-8J8e9bGIwf7e9BLO5rwf4zJwNRKcypGnvuGzORD/t4TrFA1gWbl3Hsi/RvyWwBKl" crossorigin="anonymous"></script>
 <script>
 const KEY='__KEY__',AVG=__AVG__,DEC=__DEC__,L=window.LightweightCharts,$=i=>document.getElementById(i),P=parent.document,RED='#e5383b',BLUE='#2f7bf6',YANG='#ff3b3b',EUM='#4a78f0',MAC='#f97316',SIG='#a24bd0',GOLD='#d99a1c';
 const fmt=v=>v.toLocaleString('ko-KR',{minimumFractionDigits:DEC,maximumFractionDigits:DEC}),iso=d=>`20${d.slice(0,2)}-${d.slice(2,4)}-${d.slice(4,6)}`;
-let mode='__MODE__',ups=[],gold=[],dead=[],cuts=[],unit='d',raw=[],mins=[],quarter=[],bars=[],by={},seen='',chart,S={},range=120,dark=null,old=0;
+const TOK='__TOK__';let mode='__MODE__',ups=[],gold=[],dead=[],cuts=[],unit='d',raw=[],mins=[],quarter=[],bars=[],by={},seen='',chart,S={},range=120,held=120,dark=null,old=0;
 const read=c=>{const e=[...P.querySelectorAll('.'+c+KEY)].pop();return e?e.textContent.trim():''};
 const parse=t=>t.split(';').filter(Boolean).map(x=>{const [d,o,h,l,c,v]=x.split(',');return {time:d.length>6?Date.UTC(2000+ +d.slice(0,2),d.slice(2,4)-1,+d.slice(4,6),+d.slice(6,8),+d.slice(8,10))/1000:iso(d),open:+o,high:+h,low:+l,close:+c,v:+v}});
 const day=()=>'nqh'.includes(unit),group=()=>{if(unit==='n')return mins;if(unit==='q')return quarter;if(unit==='h'){const o=[];let k=-1;for(const b of quarter){const q=Math.floor(b.time/3600);if(q!==k){k=q;o.push({...b,time:q*3600})}else{const a=o[o.length-1];a.high=Math.max(a.high,b.high);a.low=Math.min(a.low,b.low);a.close=b.close;a.v+=b.v}}return o}if(unit==='d')return raw;const out=[];let k='';for(const b of raw){const d=new Date(b.time+'T00:00:00Z'),q=unit==='m'?b.time.slice(0,7):Math.floor((d/864e5+3)/7)+'';
@@ -1813,24 +1817,24 @@ function key(){for(const b of $('k').children)b.classList.toggle('on',b.dataset.
 function legend(b){b=b||bars[bars.length-1];if(!b){$('t').textContent=day()?'분봉을 불러오는 중이에요. 몇 초만 기다려 주세요.':'';for(let i=0;i<4;i++)$('n'+i).innerHTML='';return}const i=bars.indexOf(b),p=i>0?bars[i-1].close:b.open,r=(b.close/p-1)*100,x=(c,t,v)=>`<span style="color:${c}">${t}${v==null?'':' '+v}</span>`,f=v=>v==null?null:fmt(v),g=v=>v==null?null:v.toFixed(1);
   $('t').innerHTML=`<b>${fmt(b.close)}</b> <span style="color:${r>0?RED:r<0?BLUE:'inherit'};font-weight:700">${r>0?'+':''}${r.toFixed(2)}%</span> ${when(b.time).slice(typeof b.time==='number'?0:2)}<br>시 ${fmt(b.open)} 고 ${fmt(b.high)} 저 ${fmt(b.low)} 거래 ${vol(b.v)}`;
   $('n0').innerHTML=mode==='y'?x(YANG,'양',f(b.y))+x(EUM,'음',f(b.e)):x('#1fa971','BB3 하단',f(b.lo))+x('#f59e0b','5선')+x('#94a3b8','20선');
-  $('n1').innerHTML=mode==='y'?'':x(MAC,'MACD',f(b.macd))+x(SIG,'시그널',f(b.sig));$('n2').innerHTML=x(YANG,'먼저달려 14',g(b.wr));$('n3').innerHTML=x(YANG,'달',g(b.dal))+x(EUM,'려',g(b.ryeo))}
+  $('n1').innerHTML=mode==='y'?'':x(MAC,'MACD',f(b.macd))+x(SIG,'시그널',f(b.sig));$('n2').innerHTML=mode==='y'?x(YANG,'먼저달려 14',g(b.wr)):'';$('n3').innerHTML=mode==='y'?x(YANG,'달',g(b.dal))+x(EUM,'려',g(b.ryeo)):''}
 // 칸마다 이름표를 그 칸의 왼쪽 위에 둠
-function place(){let y=0;const id=mode==='y'?[0,2,3]:[0,1,2,3];chart.panes().forEach((p,i)=>{$('n'+id[i]).style.top=y+3+'px';y+=p.getHeight()+1})}
+function place(){let y=0;const id=mode==='y'?[0,2,3]:[0,1];chart.panes().forEach((p,i)=>{$('n'+id[i]).style.top=y+3+'px';y+=p.getHeight()+1})}
 function theme(){let e=P.querySelector('.stApp')||P.body,m=getComputedStyle(e).backgroundColor.match(/[\d.]+/g)||[12,14,17],d=(+m[0]+ +m[1]+ +m[2])/3<128;if(d===dark)return;dark=d;
   const z=document.documentElement.style,c=d?['#282d35','#9ba0a9','#c9a866','#f3f1ec','#15171a']:['#dcdcd7','#62676f','#8a6a2c','#15171a','#ffffff'];['--l','--s','--g','--i','--w'].forEach((k,i)=>z.setProperty(k,c[i]));
   document.documentElement.style.colorScheme=d?'dark':'light';document.body.style.background=`rgb(${m.slice(0,3)})`;
   chart&&chart.applyOptions({layout:{background:{color:`rgb(${m.slice(0,3)})`},textColor:c[1],panes:{separatorColor:c[0],enableResize:false}},grid:{vertLines:{visible:false},horzLines:{color:d?'#232931':'#dfdfda',style:2}},rightPriceScale:{borderColor:c[0]},timeScale:{borderColor:c[0]}})}
-function draw(){S.k.setData(bars.map(b=>({time:b.time,open:b.open,high:b.high,low:b.low,close:b.close})));for(const k of ['up','mid','lo','m5'])S[k].setData(mode==='y'?[]:pts(k));if(S.macd)for(const k of ['macd','sig'])S[k].setData(pts(k));S.y.setData(mode==='y'?pts('y'):[]);S.e.setData(mode==='y'?pts('e').concat(ahead()):[]);for(const k of ['wr','dal','ryeo'])S[k].setData(pts(k));S.w1.setData(pts('wr'));S.w2.setData(pts('wr'));S.d1.setData(pts('dal'));S.d2.setData(pts('dal'));key();
+function draw(){S.k.setData(bars.map(b=>({time:b.time,open:b.open,high:b.high,low:b.low,close:b.close})));for(const k of ['up','mid','lo','m5'])S[k].setData(mode==='y'?[]:pts(k));if(S.macd)for(const k of ['macd','sig'])S[k].setData(pts(k));S.y.setData(mode==='y'?pts('y'):[]);S.e.setData(mode==='y'?pts('e').concat(ahead()):[]);if(S.wr){for(const k of ['wr','dal','ryeo'])S[k].setData(pts(k));S.w1.setData(pts('wr'));S.w2.setData(pts('wr'));S.d1.setData(pts('dal'));S.d2.setData(pts('dal'))}key();
   S.h&&S.h.setData(bars.map(b=>b.macd==null?{time:b.time}:{time:b.time,value:b.macd-b.sig,color:(b.macd>=b.sig?RED:BLUE)+'bb'}));legend()}
 function show(){const n=bars.length,w=unit==='w'?5:unit==='m'?21:1,k=range>0?Math.max(12,Math.round(range/w)):n;if(!n)return;chart.timeScale().setVisibleLogicalRange({from:n-Math.min(k,n)-.5,to:n+(mode==='y'&&n>=52?25:1)})}
-function mark(){const l=RN[unit]||RN.d;$('r').innerHTML=(range<0?'<option value="-1">직접</option>':'')+l.map(([v,t])=>`<option value="${v}">${t}</option>`).join('');$('u').value=unit;$('r').value=range}
+function mark(){const l=RN[unit]||RN.d;$('r').innerHTML=(range<0?'<option value="-1">직접</option>':'')+l.map(([v,t])=>`<option value="${v}">${t}</option>`).join('');$('u').value=unit;$('r').value=range;if(TOK)try{if(range>=0)held=range;sessionStorage.setItem('solo',JSON.stringify([TOK,mode,unit,held]))}catch(x){}}
 function pull(){theme();const h=read('ch'),n=read('cn'),q=read('cm'),z=read('cq'),x=h.length+'|'+q+'|'+z+'|'+n;if(!n||x===seen)return;const first=!seen;seen=x;const m=new Map();for(const b of parse(h))m.set(b.time,b);for(const b of parse(n))m.set(b.time,b);
   const v=first||!bars.length?null:chart.timeScale().getVisibleLogicalRange(),was=bars.length,head=was?bars[0].time:0;raw=[...m.values()].sort((a,b)=>a.time<b.time?-1:1);mins=parse(q);quarter=parse(z);calc();draw();
   if(!v||range===0)show();else{const pre=Math.max(0,bars.findIndex(b=>b.time>=head)),d=v.to>=was-1?bars.length-was:pre;if(d)chart.timeScale().setVisibleLogicalRange({from:v.from+d,to:v.to+d})}}
 if(!L)$('c').innerHTML='<p id="m">차트를 불러오지 못했어요. 인터넷을 확인하고 종목을 다시 눌러 주세요.</p>';
 else{
 // 양·음선에서는 MACD 칸을 빼므로 보기를 바꾸면 차트를 새로 만듦
-function build(){if(chart)chart.remove();S={};const Y=mode==='y',W=Y?1:2;chart=L.createChart($('c'),{autoSize:true,layout:{fontSize:11,attributionLogo:false,panes:{enableResize:false}},handleScroll:{horzTouchDrag:true,vertTouchDrag:false,mouseWheel:true,pressedMouseMove:true},handleScale:{pinch:true,mouseWheel:true,axisPressedMouseMove:{time:true,price:false}},
+function build(){if(chart)chart.remove();S={};const Y=mode==='y';chart=L.createChart($('c'),{autoSize:true,layout:{fontSize:11,attributionLogo:false,panes:{enableResize:false}},handleScroll:{horzTouchDrag:true,vertTouchDrag:false,mouseWheel:true,pressedMouseMove:true},handleScale:{pinch:true,mouseWheel:true,axisPressedMouseMove:{time:true,price:false}},
   timeScale:{rightOffset:1,minBarSpacing:.3,secondsVisible:false,fixLeftEdge:true,tickMarkFormatter:(t,k)=>{if(typeof t==='number'){const d=new Date(t*1000).toISOString();return k<3?`${+d.slice(5,7)}/${+d.slice(8,10)}`:d.slice(11,16)}const [y,m,d]=(typeof t==='string'?t:`${t.year}-${t.month}-${t.day}`).split('-');return k===0?y+'':k===1?`${+m}월`:`${+m}/${+d}`}},localization:{locale:'ko-KR',timeFormatter:t=>when(typeof t==='object'?`${t.year}-${String(t.month).padStart(2,0)}-${String(t.day).padStart(2,0)}`:t)},crosshair:{mode:0}});
   const pf={type:'custom',minMove:DEC?.01:1,formatter:fmt},q={priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false,priceFormat:pf},ln=(c,w,p=0,o={})=>chart.addSeries(L.LineSeries,{...q,color:c,lineWidth:w,...o},p);
   S.up=ln('#94a3b8',1,0,{lineStyle:2});S.mid=ln('#94a3b8',1);S.lo=ln('#1fa971',1.5);S.m5=ln('#f59e0b',1);
@@ -1842,7 +1846,7 @@ function build(){if(chart)chart.remove();S={};const Y=mode==='y',W=Y?1:2;chart=L
   const NO='rgba(0,0,0,0)',box=(p,lo,hi,a,z)=>{const pct={type:'custom',minMove:.01,formatter:v=>v.toFixed(1)},o={priceFormat:pct,autoscaleInfoProvider:()=>({priceRange:{minValue:lo-4,maxValue:hi+4}})},
     f=(base,top)=>chart.addSeries(L.BaselineSeries,{...q,...o,baseValue:{type:'price',price:base},topLineColor:NO,bottomLineColor:NO,topFillColor1:top?'rgba(240,150,90,.6)':NO,topFillColor2:top?'rgba(240,150,90,.45)':NO,bottomFillColor1:top?NO:'rgba(90,190,235,.45)',bottomFillColor2:top?NO:'rgba(90,190,235,.6)'},p),r=[f(a,true),f(z,false),ln(YANG,1,p,{...o,lastValueVisible:true})];
     for(const v of [a,z])r[2].createPriceLine({price:v,color:EUM,lineWidth:1,lineStyle:0,axisLabelVisible:false,title:''});return r};
-  [S.w1,S.w2,S.wr]=box(W,-100,0,-20,-80);[S.d1,S.d2,S.dal]=box(W+1,0,100,80,20);S.ryeo=ln(EUM,1,W+1);
+  if(Y){[S.w1,S.w2,S.wr]=box(1,-100,0,-20,-80);[S.d1,S.d2,S.dal]=box(2,0,100,80,20);S.ryeo=ln(EUM,1,2)}
   // 화면에 보이는 동안의 최고·최저가
   const peak={paneViews:()=>[{zOrder:()=>'top',renderer:()=>({draw:t=>t.useMediaCoordinateSpace(z=>{const v=chart.timeScale().getVisibleLogicalRange(),c=z.context,n=bars.length;if(!v||!n)return;let a=null,l=null;
     for(let i=Math.max(0,Math.ceil(v.from));i<=Math.min(n-1,Math.floor(v.to));i++){const b=bars[i];if(!a||b.high>a.high)a=b;if(!l||b.low<l.low)l=b}if(!a||a===l)return;const now=bars[n-1].close;c.save();c.font='600 11px sans-serif';
@@ -1857,12 +1861,13 @@ function build(){if(chart)chart.remove();S={};const Y=mode==='y',W=Y?1:2;chart=L
   // 날(일봉은 달, 주봉과 월봉은 해)이 바뀌는 곳에 세로선. 너무 촘촘해지면 건너뜀
   const split={paneViews:()=>[{zOrder:()=>'bottom',renderer:()=>({draw:t=>t.useBitmapCoordinateSpace(z=>{const g=z.context,ts=chart.timeScale(),half=ts.options().barSpacing/2;let last=-99;g.save();g.setLineDash([4*z.horizontalPixelRatio,4*z.horizontalPixelRatio]);g.strokeStyle=dark?'#3a414b':'#cfd1d4';g.lineWidth=Math.max(1,Math.floor(z.horizontalPixelRatio));
     for(const c of cuts){const x=ts.timeToCoordinate(c);if(x===null||x-half-last<26)continue;last=x-half;if(last<0)continue;const p=Math.round(last*z.horizontalPixelRatio)+.5;g.beginPath();g.moveTo(p,0);g.lineTo(p,z.bitmapSize.height);g.stroke()}g.restore()})})}]};
-  chart.panes().forEach((p,i)=>{p.setStretchFactor((Y?[5,1.9,1.9]:[5,1.9,1.7,1.7])[i]);p.attachPrimitive(split)});
+  chart.panes().forEach((p,i)=>{p.setStretchFactor((Y?[5,1.9,1.9]:[5,1.9])[i]);p.attachPrimitive(split)});
   setTimeout(place,60);setTimeout(place,400);
   chart.subscribeCrosshairMove(e=>legend(e.time&&by[typeof e.time==='object'?`${e.time.year}-${String(e.time.month).padStart(2,0)}-${String(e.time.day).padStart(2,0)}`:e.time]));
   dark=null;theme();chart.applyOptions({timeScale:{timeVisible:day()}})}
   if(!mode)try{mode=localStorage.getItem('mode2')||'y'}catch(x){mode='y'}
-  mode=mode||'b';build();new ResizeObserver(place).observe($('c'));$('c').addEventListener('pointermove',()=>requestAnimationFrame(place));
+  mode=mode||'b';if(TOK)try{const h=JSON.parse(sessionStorage.getItem('solo')||'[]');if(h[0]===TOK){mode=h[1];unit=h[2];range=held=h[3]}}catch(x){}
+  build();new ResizeObserver(place).observe($('c'));$('c').addEventListener('pointermove',()=>requestAnimationFrame(place));
   $('u').onchange=e=>{const b=e.target.value;if(b&&b!==unit){const o=day();unit=b;if(day())range={n:130,q:132,h:0}[b];else if(o)range=b==='d'?120:750;else if(b!=='d'&&(range<=120&&range!==0))range=750;else if(range<0)range=120;chart.applyOptions({timeScale:{timeVisible:day()}});calc();draw();show();mark()}};
   $('k').onclick=e=>{const m=e.target.dataset.k;if(m&&m!==mode){mode=m;try{localStorage.setItem('mode2',m)}catch(x){}const keep=range<0?chart.timeScale().getVisibleLogicalRange():null;build();draw();if(keep)chart.timeScale().setVisibleLogicalRange(keep);else show();mark()}};
   $('r').onchange=e=>{range=+e.target.value;if(range>=0)show();mark()};
@@ -1871,20 +1876,34 @@ function build(){if(chart)chart.remove();S={};const Y=mode==='y',W=Y?1:2;chart=L
 </script>
 """
 
-def solo_open(row, where):
-    """종목 하나만 따로 보는 화면을 엶. 뒤에 있던 목록은 그대로 남아 있음"""
-    st.session_state["solo"] = {"where": where, "code": row["code"], "name": re.sub(r"^\d+\. ", "", str(row["name"])), "avg": float(row.get("avg") or 0),
-                                "qty": float(row.get("qty") or 0), "p": None if row.get("none") or not row.get("price") else {"price": row["price"], "pct": row["pct"]}}
+def solo_open(row, where, rows=()):
+    """종목 하나만 따로 보는 화면을 엶. rows는 누른 목록 전체로, '다음'을 누를 때 차례로 씀"""
+    items, seen, at = [], set(), 0
+    for x in rows or [row]:
+        if not x["code"] or x["code"] in seen:
+            continue  # 여러 계좌에 있는 같은 종목은 한 번만
+        if x["code"] == row["code"]:
+            x, at = row, len(items)
+        seen.add(x["code"])
+        items.append({"code": x["code"], "name": re.sub(r"^\d+\. ", "", str(x["name"])), "avg": float(x.get("avg") or 0), "qty": float(x.get("qty") or 0),
+                      "p": None if x.get("none") or not x.get("price") else {"price": x["price"], "pct": x["pct"]}})
+    st.session_state["solo"] = {"where": where, "items": items, "at": at, "id": f"{time.time():.3f}"}
     st.rerun()
 
-def solo_close():
-    st.session_state["solo"] = None
+def solo_next():
+    solo = st.session_state["solo"]
+    solo["at"] = (solo["at"] + 1) % len(solo["items"])
 
 @st.fragment(run_every=5)
 def solo_head(x):
     """맨 위의 이름과 지금 시세"""
     usd = ":" in x["code"]
-    p = (live_prices((x["code"],), "solo") or {}).get(x["code"], (None, 0))[0] or x["p"]
+    if x["p"]:  # 목록에 있던 시세를 먼저 보여주고 새 시세는 뒤에서 받음. 차트가 기다리지 않게
+        threading.Thread(target=live_prices, args=((x["code"],), "solo"), daemon=True).start()
+        p, at = price_box("solo")["data"].get(x["code"], (None, 0))
+        p = p if p and time.time() - at < 90 else x["p"]
+    else:
+        p = (live_prices((x["code"],), "solo") or {}).get(x["code"], (None, 0))[0]
     price = "…" if not p else f"${p['price']:,.2f}" if usd else f"{p['price']:,.0f}"
     mine = ""
     if x["qty"] and x["avg"]:
@@ -1898,12 +1917,25 @@ def solo_head(x):
                 f"<div style='text-align:right;white-space:nowrap;color:{color(p['pct'] if p else 0)};font-weight:700'><div style='font-size:22px;line-height:1.25'>{price}</div>"
                 f"<div style='font-size:14px;line-height:1.3'>{(('▲ ' if p['pct'] > 0 else '▼ ' if p['pct'] < 0 else '') + format(abs(p['pct']), '.2f') + '%') if p else ''}</div></div></div>", unsafe_allow_html=True)
 
-def solo_view(x):
-    with keyed("solo"):
+@st.fragment
+def solo_view():
+    solo = st.session_state.get("solo")
+    if not solo:
+        return
+    items, at = solo["items"], solo["at"]
+    x = items[at]
+    with keyed(f"solo_page_{at}"):
+        with keyed(f"solo_back_{at}"):
+            if st.button("‹ 뒤로", key=f"solo_back_go_{at}"):
+                st.session_state["solo"] = None
+                st.rerun()
+        if len(items) > 1:
+            with keyed(f"solo_next_{at}"):
+                st.button(f"다음 › {at + 1}/{len(items)}", key=f"solo_next_go_{at}", on_click=solo_next)
         solo_head(x)
-        draw_chart(x, x["where"])
-        with keyed("solo_back"):
-            st.button("‹ 뒤로", key="solo_back_go", on_click=solo_close)
+        draw_chart(x, solo["where"], solo["id"])
+    if len(items) > 1:  # 다음 차트를 미리 받아 둠
+        threading.Thread(target=chart_data, args=(items[(at + 1) % len(items)]["code"],), daemon=True).start()
 
 def trade_amount(x):
     """거래대금. 미국 종목은 달러로"""
@@ -1926,7 +1958,7 @@ def result_cards(where, rows, limit=60):
                         f"<div style='text-align:right;white-space:nowrap'><div style='font-size:17px;font-weight:700'>{price}</div>"
                         f"<div style='font-size:14px;font-weight:600;color:{color(x['pct'])}'>{'' if x.get('none') else f"{x['pct']:+.2f}%"}</div></div></div>", unsafe_allow_html=True)
             if st.button(f"{x['name']} 차트", key=f"pick_{where}_{x['code']}"):
-                solo_open(x, where)
+                solo_open(x, where, rows[:limit])
     if len(rows) > limit:
         st.caption(f"위에서부터 {limit}종목만 보여요. 나머지 {len(rows) - limit}종목은 CSV에 있어요.")
 
@@ -2336,7 +2368,8 @@ def show_live():
         groups.setdefault(r[by], []).append(r)
     order = sorted(groups, key=lambda a: -totals(groups[a])[2])
     last = None
-    for r in [x for a in order for x in sorted(groups[a], key=lambda r: -(r["qty"] * r["p"]["price"] if r["p"] else 0))]:
+    shown = [x for a in order for x in sorted(groups[a], key=lambda r: -(r["qty"] * r["p"]["price"] if r["p"] else 0))]
+    for r in shown:
         if r[by] != last:  # 증권사나 계좌마다 제목과 소계
             last = r[by]
             title = last if by == "broker" else f"{r['broker']} {acc_label(last)}"
@@ -2374,7 +2407,9 @@ def show_live():
         with place:
             st.markdown(card, unsafe_allow_html=True)
             if st.button(f"{r['name']} 차트", key=f"pick_{r['i']}") and r["code"]:
-                solo_open({**r, "price": r["p"] and r["p"]["price"], "pct": r["p"] and r["p"]["pct"]}, "my")
+                flat_row = lambda y: {**y, "price": y["p"] and y["p"]["price"], "pct": y["p"] and y["p"]["pct"]}
+                every = [flat_row(y) for y in shown]
+                solo_open(every[shown.index(r)], "my", every)
     miss = len(rows) - len(ok)
     st.caption(f"{dt.fromtimestamp(got, KST):%m월 %d일 %H:%M:%S} 기준, " + ("5초마다 새로 고침" if market_open() else "장이 닫혀 1분마다 새로 고침")
                + (f", 시세가 없는 {miss}종목은 합계에서 뺐어요" if miss else "") + ". 수수료와 세금은 빼지 않은 금액이에요."
@@ -2917,7 +2952,8 @@ def show_us():
                 y["qty"], y["cost"] = y["qty"] + x["qty"], y["cost"] + x["cost"]
                 y["who"].append(x["broker"])
             rows = list(both.values())
-        for x in sorted(rows, key=lambda x: -worth([x])):
+        listed = sorted(rows, key=lambda x: -worth([x]))
+        for x in listed:
             avg = x["cost"] / x["qty"] if x["qty"] else 0
             info = f"{qty_text(x['qty'])}주" + (f", 평균 ${avg:,.2f}" if avg else "")
             note = "·".join(dict.fromkeys(x["who"])) if "who" in x else plan_text(x) + (f", {x['days']}일치 더함" if x["days"] else "")
@@ -2945,7 +2981,9 @@ def show_us():
                             f"<div style='font-size:13px;opacity:.7'>{info}</div><div style='font-size:13px;color:#b98a2f'>{html.escape(note)}</div></div>"
                             f"<div style='text-align:right;margin-left:auto'>{right}</div>{sums}{paid_line}</div>", unsafe_allow_html=True)
                 if st.button(f"{main} 차트", key=f"pick_us_{mine}"):
-                    solo_open({"name": main, "code": us_code(x), "avg": avg, "qty": x["qty"], "price": x["p"] and x["p"]["price"], "pct": x["p"] and x["p"]["pct"]}, "us")
+                    every = [{"name": us_title(y)[0], "code": us_code(y), "avg": y["cost"] / y["qty"] if y["qty"] else 0, "qty": y["qty"],
+                              "price": y["p"] and y["p"]["price"], "pct": y["p"] and y["p"]["pct"]} for y in listed]
+                    solo_open(every[listed.index(x)], "us", every)
     log = sorted(((d, us_title(x)[0], x["broker"], a, q) for x in items for d, (a, q) in x["divs"].items()), reverse=True)
     with st.expander("배당금 내역"):
         if not log:
@@ -3104,7 +3142,7 @@ else:
     holder, solo = st.empty(), st.session_state.get("solo")
     if solo:
         with holder.container():
-            solo_view(solo)
+            solo_view()
     else:
         holder.empty()
     with keyed("home_link"):
