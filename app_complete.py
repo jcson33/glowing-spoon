@@ -1,4 +1,5 @@
 import streamlit as st
+import urllib.parse
 import requests
 import pandas as pd
 import numpy as np
@@ -39,9 +40,12 @@ st.markdown("""<style>
 [class*="st-key-card_"] .stButton,[class*="st-key-card_"] .stButton>*{height:100%;width:100%}
 [class*="st-key-card_"] .stButton button{height:100%;width:100%;opacity:0;cursor:pointer}
 [data-testid="stLayoutWrapper"]:has(>.st-key-home_link){height:0!important;margin-bottom:-1rem;overflow:visible}
-[class*="st-key-solo_page"]{position:fixed!important;inset:0;z-index:999991;background:#fff;overflow-y:auto;overscroll-behavior:contain;width:auto!important;height:auto!important;max-width:none!important;box-sizing:border-box;flex-wrap:nowrap!important;gap:6px!important;padding:12px max(12px,calc(50vw - 560px)) 84px}
+html,body,.stApp,[data-testid="stAppViewContainer"],[data-testid="stMain"]{overflow-x:hidden!important;overscroll-behavior-x:none}.stApp{touch-action:pan-y}
+input,select,textarea{font-size:16px!important}
+[class*="st-key-face_in"],[class*="st-key-face_js"]{position:absolute!important;width:1px!important;height:1px!important;overflow:hidden;opacity:0;pointer-events:none}
+[class*="st-key-solo_page"]{touch-action:pan-y;overflow-x:hidden!important;position:fixed!important;inset:0;z-index:999991;background:#fff;overflow-y:auto;overscroll-behavior:contain;width:auto!important;height:auto!important;max-width:none!important;box-sizing:border-box;flex-wrap:nowrap!important;gap:6px!important;padding:12px max(12px,calc(50vw - 560px)) 84px}
 [class*="st-key-solo_page"]>*{flex-shrink:0!important}[class*="st-key-solo_page"] iframe,[class*="st-key-solo_page"] [data-testid=stElementContainer]:has(>iframe),[class*="st-key-solo_page"] :has(>iframe){flex:none!important;height:calc(100dvh - 204px)!important;min-height:380px!important;display:block}
-[class*="st-key-solo_page"] [data-testid=stElementContainer]:has(.solo_hide),[class*="st-key-solo_page"]>[data-testid=stLayoutWrapper]:has(.solo_hide){position:absolute!important;height:0!important}
+[class*="st-key-solo_page"] [data-testid=stElementContainer]:has(.solo_hide),[class*="st-key-solo_page"]>[data-testid=stLayoutWrapper]:has(.solo_hide){position:absolute!important;left:0;top:0;width:0!important;height:0!important;overflow:hidden}
 [class*="st-key-solo_page"]::after{content:"";position:fixed;left:0;right:0;bottom:0;height:76px;background:#fff;border-top:1px solid #ecece8}
 [class*="st-key-solo_back"],[class*="st-key-solo_next"]{position:fixed!important;bottom:12px;z-index:999992;width:auto!important}[class*="st-key-solo_back"]{left:16px}[class*="st-key-solo_next"]{left:112px}
 :is([class*="st-key-solo_back"],[class*="st-key-solo_next"]) button{min-height:52px;padding:0 18px;border-radius:26px;border:1px solid #dcdcd7;background:#fff;box-shadow:0 4px 14px rgb(0 0 0/.18);white-space:nowrap}:is([class*="st-key-solo_back"],[class*="st-key-solo_next"]) button p{font-size:17px;font-weight:700;color:#8a6a2c}
@@ -1778,9 +1782,9 @@ def draw_chart(row, where="my", token=""):
                f"5일선 {money(last['ma5'])} ({'위' if last['close'] >= last['ma5'] else '아래'}), MACD {sig['macd_state']}. " + tip)
 
 CHART_PAGE = r"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<style>body{margin:0;font:13px "Source Sans","Noto Sans KR",sans-serif;-webkit-user-select:none;user-select:none}
+<style>html,body{overflow:hidden;overscroll-behavior:none;touch-action:pan-y}body{margin:0;font:13px "Source Sans","Noto Sans KR",sans-serif;-webkit-user-select:none;user-select:none}
 .b{display:flex;gap:6px;height:42px;align-items:flex-start}.b div{display:flex;margin-left:auto;border:1px solid var(--l);border-radius:9px;overflow:hidden}
-select,button{height:34px;background:none;color:var(--i);font:600 16px inherit;font-family:inherit;cursor:pointer}select{border:1px solid var(--l);border-radius:9px;padding:0 6px;max-width:92px}select option{color:#15171a;background:#fff}
+select,button{height:34px;background:none;color:var(--i);font-size:16px;font-weight:600;font-family:inherit;cursor:pointer}select{border:1px solid var(--l);border-radius:9px;padding:0 6px;max-width:92px}select option{color:#15171a;background:#fff}
 button{border:0;padding:0 11px;font-size:14px;color:var(--s)}button.on{background:var(--g);color:var(--w)}select:focus-visible,button:focus-visible{outline:2px solid var(--g);outline-offset:-2px}
 #t{height:38px;line-height:18px;color:var(--s);font-size:12px;overflow:hidden;white-space:nowrap}#t b{color:var(--i);font-size:15px}#z{color:var(--s);font-size:10px;text-align:right;opacity:.7}
 #w{position:relative}#c{height:calc(100vh - 98px);min-height:270px;touch-action:pan-y}.n{position:absolute;left:4px;z-index:3;pointer-events:none;font-size:12px;font-weight:700;white-space:nowrap;line-height:16px}.n span{margin-right:7px}#m{color:var(--s);padding:20px 4px}</style>
@@ -2493,7 +2497,8 @@ def change_password():
             try:
                 if not store_state()["id"]:
                     save_rows(load_rows()[0])
-                _github("PATCH", f"/gists/{store_state()['id']}", json={"files": {"pw.txt": {"content": _box().encrypt(json.dumps(pw).encode()).decode()}}})
+                _github("PATCH", f"/gists/{store_state()['id']}", json={"files": {"pw.txt": {"content": _box().encrypt(json.dumps(pw).encode()).decode()}, "face.txt": {"content": face_text([])}}})
+                face_box().update(list=[], time=time.time())
             except StoreError as e:
                 st.error(str(e))
                 return
@@ -2501,10 +2506,190 @@ def change_password():
             st.session_state.update(my_ok=login_box()["round"], pw_no=st.session_state.get("pw_no", 0) + 1, pw_said=True)
             st.rerun(scope="fragment")
 
+# 얼굴인식(패스키): 얼굴은 휴대폰 안에서만 확인하고, 앱에는 휴대폰이 만든 공개 열쇠만 암호로 저장함
+@st.cache_resource
+def face_box():
+    return {"list": None, "time": 0.0}
+
+def face_list():
+    """등록한 기기들 [{id, key, origin, day}]. 비밀번호를 바꾸거나 Secrets의 MY_PASSWORD를 새로 적으면 모두 지워짐"""
+    box = face_box()
+    if box["list"] is None or time.time() - box["time"] > 600:
+        gid = store_state()["id"] or next((g["id"] for g in _github("GET", "/gists?per_page=100") if g.get("description") == GIST_NAME), None)
+        file = _github("GET", f"/gists/{gid}")["files"].get("face.txt") if gid else None
+        out = []
+        if file:
+            try:
+                got = json.loads(_box().decrypt(file["content"].encode()))
+                if hmac.compare_digest(got["base"], scramble(MY_PASSWORD, bytes.fromhex(got["salt"]))):
+                    out = got["list"]
+            except Exception:
+                out = []
+        box.update(list=out, time=time.time())
+    return box["list"]
+
+def face_text(items):
+    salt = os.urandom(16)
+    return _box().encrypt(json.dumps({"salt": salt.hex(), "base": scramble(MY_PASSWORD, salt), "list": items}).encode()).decode()
+
+def face_save(items):
+    if not store_state()["id"]:
+        save_rows(load_rows()[0])
+    _github("PATCH", f"/gists/{store_state()['id']}", json={"files": {"face.txt": {"content": face_text(items)}}})
+    face_box().update(list=items, time=time.time())
+
+def b64(text):
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+def face_common(got, kind, challenge):
+    """휴대폰이 보낸 답이 이번에 낸 문제의 답인지, 얼굴이나 지문을 정말 확인했는지. 맞으면 앱 주소"""
+    client, auth = json.loads(b64(got["client"])), b64(got["auth"])
+    host = urllib.parse.urlparse(client["origin"]).hostname or ""
+    ok = (client["type"] == kind and hmac.compare_digest(client["challenge"].rstrip("="), challenge)
+          and hmac.compare_digest(auth[:32], hashlib.sha256(host.encode()).digest()) and auth[32] & 5 == 5)
+    return client["origin"] if ok else ""
+
+def face_new(got, challenge):
+    """등록: 저장할 내용"""
+    from cryptography.hazmat.primitives import serialization
+    origin = face_common(got, "webauthn.create", challenge)
+    if not origin:
+        return None
+    serialization.load_der_public_key(b64(got["key"]))  # 못 읽는 열쇠면 오류
+    return {"id": got["id"], "key": got["key"], "origin": origin, "day": f"{dt.now(KST):%Y.%m.%d}"}
+
+def face_ok(got, challenge):
+    """로그인: 등록한 기기의 열쇠로 만든 서명인지"""
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec, padding
+    mine = next((x for x in face_list() if hmac.compare_digest(x["id"].encode(), str(got["id"]).encode())), None)
+    if not mine or face_common(got, "webauthn.get", challenge) != mine["origin"]:
+        return False
+    key, data = serialization.load_der_public_key(b64(mine["key"])), b64(got["auth"]) + hashlib.sha256(b64(got["client"])).digest()
+    try:
+        if isinstance(key, ec.EllipticCurvePublicKey):
+            key.verify(b64(got["sign"]), data, ec.ECDSA(hashes.SHA256()))
+        else:
+            key.verify(b64(got["sign"]), data, padding.PKCS1v15(), hashes.SHA256())
+        return True
+    except Exception:
+        return False
+
+FACE_PAGE = r"""<!doctype html><meta charset="utf-8"><script>
+const W=parent,D=W.document,NEW=__NEW__,CH='__CH__',IDS=__IDS__,WH='__WH__';
+const un=t=>Uint8Array.from(atob(t.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0)),en=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+function send(o){const i=D.querySelector('[class*="st-key-face_in_'+WH+'"] input');if(!i)return;Object.getOwnPropertyDescriptor(W.HTMLInputElement.prototype,'value').set.call(i,JSON.stringify(o));i.dispatchEvent(new W.Event('input',{bubbles:true}));
+  setTimeout(()=>{for(const t of ['keydown','keypress','keyup'])i.dispatchEvent(new W.KeyboardEvent(t,{key:'Enter',code:'Enter',keyCode:13,which:13,charCode:13,bubbles:true}));i.dispatchEvent(new W.FocusEvent('focusout',{bubbles:true}))},80)}
+let busy=false;
+function go(e){e.preventDefault();e.stopImmediatePropagation();if(busy)return;if(!W.PublicKeyCredential||!W.navigator.credentials){send({ch:CH,err:'none'});return}busy=true;
+  const ids=IDS.map(x=>({type:'public-key',id:un(x)})),p=NEW?W.navigator.credentials.create({publicKey:{challenge:un(CH),rp:{name:'내 주식'},user:{id:W.crypto.getRandomValues(new Uint8Array(16)),name:'내 주식',displayName:'내 주식'},pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],authenticatorSelection:{authenticatorAttachment:'platform',residentKey:'preferred',userVerification:'required'},excludeCredentials:ids,attestation:'none',timeout:90000}})
+    :W.navigator.credentials.get({publicKey:{challenge:un(CH),allowCredentials:ids,userVerification:'required',timeout:90000}});
+  p.then(c=>{const r=c.response;send(NEW?{ch:CH,id:en(c.rawId),client:en(r.clientDataJSON),auth:en(r.getAuthenticatorData()),key:en(r.getPublicKey())}:{ch:CH,id:en(c.rawId),client:en(r.clientDataJSON),auth:en(r.authenticatorData),sign:en(r.signature)})}).catch(x=>send({ch:CH,err:x.name||'x'})).finally(()=>busy=false)}
+// 화면이 새로 그려지면 단추도 바뀌므로 계속 이어 붙임
+function bind(){const b=D.querySelector('[class*="st-key-face_go_'+WH+'"] button');if(b&&b.__face!==go){if(b.__face)b.removeEventListener('click',b.__face,true);b.__face=go;b.addEventListener('click',go,true)}}
+bind();setInterval(bind,250);
+</script>"""
+
+FACE_SAY = {"none": "이 창에서는 얼굴인식을 쓸 수 없어요. 아래쪽 나침반 모양을 눌러 사파리에서 열어 주세요.",
+            "NotAllowedError": "얼굴인식이 취소됐거나, 이 기기에는 아직 등록하지 않았어요.",
+            "InvalidStateError": "이 기기는 이미 등록되어 있어요."}
+
+def face_button(where, label, new, main=False):
+    """얼굴인식 단추. 휴대폰이 답을 보내오면 그 답을, 아니면 None. 문제(challenge)는 한 번만 씀"""
+    no = st.session_state.setdefault(f"face_no_{where}", 0)
+    challenge = st.session_state.setdefault(f"face_ch_{where}", base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("="))
+    with keyed(f"face_go_{where}"):
+        st.button(label, key=f"face_b_{where}", type="primary" if main else "secondary", use_container_width=True)
+    with keyed(f"face_in_{where}"):
+        raw = st.text_input("얼굴인식 답", key=f"face_t_{where}_{no}", label_visibility="collapsed")
+    with keyed(f"face_js_{where}"):
+        frame(FACE_PAGE.replace("__NEW__", "true" if new else "false").replace("__CH__", challenge).replace("__WH__", where)
+              .replace("__IDS__", json.dumps([x["id"] for x in face_list()])), 1)
+    if not raw:
+        if st.session_state.get(f"face_err_{where}"):
+            st.warning(st.session_state.pop(f"face_err_{where}"))
+        return None
+    st.session_state[f"face_no_{where}"] = no + 1
+    st.session_state.pop(f"face_ch_{where}", None)
+    try:
+        got = json.loads(raw)
+        if got.get("err"):
+            raise KeyError(got["err"])
+        return got, challenge
+    except Exception as e:
+        name = str(e).strip("'")
+        st.session_state[f"face_err_{where}"] = FACE_SAY.get(name, "얼굴인식을 하지 못했어요. 다시 눌러 주세요.")
+        st.rerun()
+
+def face_login(where):
+    """등록한 기기가 있으면 얼굴인식 단추를 보임"""
+    try:
+        if not GIST_TOKEN or not face_list():
+            return False
+    except StoreError:
+        return False
+    got = face_button(where, "🙂 얼굴인식으로 열기", False, True)
+    if got:
+        try:
+            good = face_ok(*got)
+        except Exception:
+            good = False
+        if good:
+            return True
+        st.session_state[f"face_err_{where}"] = "등록된 얼굴인식과 맞지 않아요. 비밀번호로 열어 주세요."
+        st.rerun()
+    return False
+
+@st.fragment
+def face_setup(top):
+    """얼굴인식 등록과 지우기. top이면 아직 하나도 없을 때 위쪽에 등록 단추만 보임"""
+    if not GIST_TOKEN:
+        return
+    try:
+        items = face_list()
+    except StoreError:
+        return
+    if top:
+        if st.session_state.pop("face_said", None):
+            st.success("얼굴인식을 등록했어요. 다음부터 '얼굴인식으로 열기'를 누르면 돼요.")
+        if items:
+            return
+        got = face_button("top", "🙂 다음부터 얼굴인식으로 열기", True)
+    else:
+        with st.expander("🙂 얼굴인식"):
+            if not items:
+                st.caption("위쪽의 '다음부터 얼굴인식으로 열기'를 누르면 등록돼요.")
+                return
+            st.caption("등록한 기기: " + ", ".join(x["day"] for x in items) + ". 얼굴은 휴대폰 안에서만 확인하고 앱으로 보내지 않아요. 비밀번호를 바꾸면 다시 등록해야 해요.")
+            got = face_button("more", "이 기기도 등록하기", True)
+            if st.button("얼굴인식 모두 지우기", key="face_clear", use_container_width=True):
+                try:
+                    face_save([])
+                except StoreError as e:
+                    st.error(str(e))
+                else:
+                    st.rerun()
+    if got:
+        where = "top" if top else "more"
+        try:
+            new = face_new(*got)
+            if not new:
+                raise ValueError
+            face_save(items + [new])
+            st.session_state["face_said"] = True
+        except StoreError as e:
+            st.session_state[f"face_err_{where}"] = str(e)
+        except Exception:
+            st.session_state[f"face_err_{where}"] = "얼굴인식을 등록하지 못했어요. 다시 눌러 주세요."
+        st.rerun()
+
 def login(where):
     """비밀번호를 맞게 적었으면 True. 한 화면에서 들어가면 다른 화면도 열림"""
     if st.session_state.get("my_ok") == login_box()["round"]:
         return True
+    if face_login(where):
+        st.session_state["my_ok"] = login_box()["round"]
+        st.rerun()
     with st.form(f"{where}_login"):
         pw = st.text_input("비밀번호", type="password", autocomplete="current-password")
         go = st.form_submit_button("열기")
@@ -3031,12 +3216,14 @@ def my_stocks_tab():
         return
     if not login("my"):
         return
+    face_setup(True)
     edit_stocks()
     if NOTE_URL:
         keep_note(NOTE_URL)
     if not NOTE_URL or note_box()["err"]:  # 저절로 보내므로 못 보낼 때만 복사 버튼을 보임
         copy_button()
     show_live()
+    face_setup(False)
     change_password()
 
 MENU = ["내 주식", "실시간 조회", "BB3+MACD", "양·음선", "급등", "거래대금"]
