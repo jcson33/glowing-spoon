@@ -459,12 +459,53 @@ class KISClient:
                 out = data.get("output") or {}
                 price = float(out.get("stck_prpr") or 0)
                 if data.get("rt_cd") == "0" and price > 0:
+                    if (out.get("bstp_kor_isnm") or "").strip():
+                        sector_box()["names"][code] = out["bstp_kor_isnm"].strip()
                     return {"price": price, "diff": float(out.get("prdy_vrss") or 0),
                             "pct": float(out.get("prdy_ctrt") or 0)}
             except (requests.RequestException, ValueError):
                 pass
             time.sleep(0.06)
         return None
+
+    def get_flow(self, code):
+        """최근 30거래일의 투자자별 순매수, 최근 날부터 [{date, close, frgn, orgn, prsn, vol}] (주). 오늘 것은 장이 끝난 뒤에 나옴. 못 받으면 None"""
+        headers = {"content-type": "application/json; charset=utf-8", "authorization": f"Bearer {self.token}", "appkey": self.cfg["APP_KEY"],
+                   "appsecret": self.cfg["APP_SECRET"], "tr_id": "FHKST01010900", "custtype": "P"}
+        for _ in range(4):
+            self.pace()
+            try:
+                data = requests.get(f"{self.cfg['BASE_URL']}/uapi/domestic-stock/v1/quotations/inquire-investor", headers=headers, timeout=8,
+                                    params={"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": code}).json()
+            except (requests.RequestException, ValueError):
+                time.sleep(0.3)
+                continue
+            if data.get("rt_cd") == "0":
+                rows = []
+                for x in data.get("output") or []:
+                    who = {k: x.get(f"{k}_ntby_qty") for k in ("frgn", "orgn", "prsn")}
+                    if not any(str(v or "").strip() for v in who.values()) or not num(x.get("stck_clpr")):
+                        continue  # 아직 집계되지 않은 오늘
+                    rows.append({"date": x.get("stck_bsop_date"), "close": num(x["stck_clpr"]), **{k: num(v) for k, v in who.items()},
+                                 "vol": sum(num(x.get(f"{k}_shnu_vol")) for k in who)})
+                return sorted(rows, key=lambda x: x["date"], reverse=True)
+            self.last_error = str(data.get("msg1") or "조회에 실패했어요.").strip()
+            if data.get("msg_cd") in ("EGW00121", "EGW00123"):
+                self.token = None
+                return None
+            time.sleep(0.5)
+        return None
+
+    def flow_top(self, sell=False):
+        """외국인과 기관이 오늘 많이 사거나 판 종목 (장중에는 증권사 직원이 하루 몇 번 모은 어림값). {코드: 종목}"""
+        found = {}
+        for market in ("0001", "1001"):
+            for who in ("0", "1", "2"):  # 전체, 외국인, 기관
+                rows, _ = self._rank("/uapi/domestic-stock/v1/quotations/foreign-institution-total", "FHPTJ04400000", {
+                    "FID_COND_MRKT_DIV_CODE": "V", "FID_COND_SCR_DIV_CODE": "16449", "FID_INPUT_ISCD": market,
+                    "FID_DIV_CLS_CODE": "1", "FID_RANK_SORT_CLS_CODE": "1" if sell else "0", "FID_ETC_CLS_CODE": who})
+                found.update({x["code"]: x for x in rows})
+        return found
 
     def get_daily_chart(self, ticker, days=95, until=None):
         try:
@@ -609,6 +650,56 @@ def load_codes():
             if len(head) > 21 and len(code) == 6:
                 codes[head[21:].strip().split("  ")[0]] = code
     return codes
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def load_sectors():
+    """({코드: 업종}, {코드: [테마들]}). 한국투자증권이 공개하는 파일로 만듦"""
+    def lines(name):
+        r = requests.get(f"https://new.real.download.dws.co.kr/common/master/{name}.mst.zip", timeout=20)
+        r.raise_for_status()
+        with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+            return z.read(z.namelist()[0]).decode("cp949", errors="ignore").splitlines()
+    titles, sectors, themes = {}, {}, {}
+    for l in lines("idxcode"):  # 시장 1자리, 업종코드 4자리, 이름
+        if l[1:5].isdigit() and l[5:45].strip():
+            titles.setdefault(l[1:5], l[5:45].strip())
+    for market, tail in (("kospi", 227), ("kosdaq", 221)):
+        for l in lines(f"{market}_code"):
+            code, info = l[:9].strip(), l[-tail:]
+            big, mid = info[3:7], info[7:11]  # 업종 대분류, 중분류
+            name = titles.get(mid) if mid.strip("0 ") else None
+            name = name or (titles.get(big) if big.strip("0 ") else None)
+            if len(code) == 6 and name:
+                sectors[code] = name
+    try:
+        for l in lines("theme_code"):
+            m = re.match(r"\d{3}(.+?)\s*([0-9A-Z]{6})\s*$", l)
+            if m and m[1].strip() not in themes.setdefault(m[2], []):
+                themes[m[2]].append(m[1].strip())
+    except Exception:
+        pass  # 테마는 없어도 됨
+    return sectors, themes
+
+@st.cache_resource
+def sector_box():
+    """시세를 받을 때 같이 온 업종 이름과, 업종 파일을 마지막으로 못 받은 때"""
+    return {"names": {}, "failed": 0.0}
+
+def sector_info(code):
+    """(업종, [테마들]). 모르면 빈 글"""
+    if ":" in code:
+        return "", []
+    box, sectors, themes = sector_box(), {}, {}
+    if time.time() - box["failed"] > 600:  # 못 받으면 10분 동안은 다시 묻지 않음
+        try:
+            sectors, themes = load_sectors()
+        except Exception:
+            box["failed"] = time.time()
+    return sectors.get(code) or box["names"].get(code, ""), themes.get(code, [])
+
+def sector_tag(code):
+    name = sector_info(code)[0]
+    return f"<span style='display:inline-block;font-size:11.5px;font-weight:600;color:#8a6a2c;background:#c9a86626;border-radius:6px;padding:1px 6px;white-space:nowrap;vertical-align:2px'>{html.escape(name)}</span> " if name else ""
 
 def flat(name):
     return str(name).replace(" ", "").upper()
@@ -2059,6 +2150,7 @@ def draw_chart(row, where="my", token=""):
     if sig is None or df["signal"].isna().all():
         st.caption(f"상장한 지 얼마 안 돼 가격이 {len(df)}일 치뿐이라 BB3와 MACD는 아직 다 나오지 않아요. {tip}")
         return
+    flow_line(row["code"])
     last, y, e = df.iloc[-1], yang_state(df.to_dict("records")), eum_state(df.to_dict("records"))
     if e and where not in ("yang", "uyang"):
         st.caption(f"**신음양: {e['text']}** · 음(검정) {money(e['eum'])}, 양(분홍) {money(e['yang'])}")
@@ -2253,6 +2345,147 @@ def trade_amount(x):
 def won_amount(v):
     return f"{v / 1e12:,.2f}조" if v >= 1e12 else f"{v / 1e8:,.0f}억"
 
+FLOW_WHO = {"둘 다": ("frgn", "orgn"), "외국인": ("frgn",), "기관": ("orgn",)}
+
+def flow_sum(days, n):
+    """최근 n거래일의 수급: 순매수 금액(원, 그날 종가로 계산), 거래량에서 차지한 비중(%), 연속으로 사거나 판 날(팔면 음수), 그동안의 등락률"""
+    part, out = days[:n], {}
+    vol = sum(d["vol"] for d in part)
+    for k in ("frgn", "orgn", "prsn"):
+        out[k] = sum(d[k] * d["close"] for d in part)
+        out[k + "_p"] = sum(d[k] for d in part) / vol * 100 if vol else 0
+        sign = (days[0][k] > 0) - (days[0][k] < 0) if days else 0
+        run = 0
+        for d in days:
+            if not sign or d[k] * sign <= 0:
+                break
+            run += 1
+        out[k + "_run"] = run * sign
+    out["move"] = (days[0]["close"] / days[n]["close"] - 1) * 100 if len(days) > n else None
+    return out
+
+def flow_won(v):
+    """+123억, -4,500만"""
+    sign = "+" if v > 0 else "-" if v < 0 else ""
+    v = abs(v)
+    return sign + (f"{v / 1e12:,.2f}조" if v >= 1e12 else f"{v / 1e8:,.0f}억" if v >= 1e9 else f"{v / 1e8:,.1f}억" if v >= 1e8 else f"{v / 1e4:,.0f}만" if v >= 1e4 else "0")
+
+def run_text(v):
+    return f"{abs(v)}일째 {'사는' if v > 0 else '파는'} 중" if abs(v) > 1 else ""
+
+@st.cache_data(ttl=600, show_spinner=False)
+def flow_days(code):
+    client = get_kis_client()
+    days = client.get_flow(code) if client.authenticate() else None
+    if not days:
+        raise ValueError("no flow")  # 못 받은 것은 기억하지 않음
+    return days
+
+def flow_line(code):
+    """차트 아래의 업종, 테마, 수급 표"""
+    if ":" in code:
+        return
+    sector, themes = sector_info(code)
+    if sector or themes:
+        st.markdown(sector_tag(code) + f"<span style='font-size:13px;opacity:.75'>{html.escape(', '.join(themes[:6]))}</span>", unsafe_allow_html=True)
+    try:
+        days = flow_days(code)
+    except Exception:
+        return
+    cell = lambda v: f"<td style='text-align:right;padding:3px 0;font-weight:600;color:{color(v)}'>{flow_won(v)}</td>"
+    sums = {n: flow_sum(days, n) for n in (1, 5, 20)}
+    rows = "".join(f"<tr><td style='padding:3px 0'>{t} <span style='font-size:12px;opacity:.7'>{run_text(sums[1][k + '_run'])}</span></td>" + "".join(cell(sums[n][k]) for n in sums) + "</tr>"
+                   for k, t in (("frgn", "외국인"), ("orgn", "기관"), ("prsn", "개인")))
+    d = days[0]["date"]
+    st.markdown(f"<table style='width:100%;border-collapse:collapse;font-size:14px;margin:0 0 8px'><tr style='font-size:12px;opacity:.7'><td>수급 (순매수)</td><td style='text-align:right'>{int(d[4:6])}/{int(d[6:])}</td>"
+                f"<td style='text-align:right'>5일</td><td style='text-align:right'>20일</td></tr>{rows}</table>", unsafe_allow_html=True)
+
+@st.fragment
+def flow_tab():
+    count = st.slider("조사 종목 수 (거래대금 순)", 50, 300, 150, 50, key="flow_n")
+    st.caption(f"외국인과 기관이 사 모으는 종목을 찾아요. 거래대금 상위 {count}종목에, 오늘 외국인과 기관이 많이 사고판 종목을 더해서 조사해요. {max(1, round((count + 80) * 0.16 / 60))}분쯤 걸려요. 끝날 때까지 화면을 닫지 마세요.")
+    if st.button("찾기", key="flow_go", type="primary"):
+        client = ready_client()
+        if client:
+            bar = st.progress(0.0, "종목을 고르는 중...")
+            top = {x["code"]: x for x in client.by_amount(lambda v: bar.progress(min(v, 1.0) * 0.1, "거래대금 상위 종목을 고르는 중..."))[:count]}
+            for sell in (False, True):
+                for c, x in client.flow_top(sell).items():
+                    top.setdefault(c, x)
+            rows, fail = [], 0
+            for i, x in enumerate(top.values()):
+                bar.progress(0.1 + 0.9 * (i + 1) / len(top), f"{x['name']} ({i + 1}/{len(top)})")
+                days = client.get_flow(x["code"])
+                if days:
+                    if not sector_info(x["code"])[0]:
+                        client.get_price(x["code"])  # 업종 파일에 없으면 시세와 함께 오는 업종을 씀
+                    rows.append({**x, "days": days})
+                else:
+                    fail += 1
+                    if client.token is None and not client.authenticate():
+                        break
+            bar.empty()
+            if not rows:
+                nothing(client)
+            else:
+                st.session_state["flow"] = {"rows": rows, "fail": fail, "time": f"{dt.now(KST):%m월 %d일 %H:%M}"}
+    got = st.session_state.get("flow")
+    if not got:
+        return
+    c1, c2 = st.columns(2)
+    who = c1.pills("누가", list(FLOW_WHO), default="둘 다", key="flow_who", label_visibility="collapsed") or "둘 다"
+    side = c2.pills("방향", ["사는 종목", "파는 종목"], default="사는 종목", key="flow_side", label_visibility="collapsed") or "사는 종목"
+    span = st.pills("기간", ["오늘", "3일", "5일", "10일", "20일"], default="5일", key="flow_span", label_visibility="collapsed", format_func=lambda v: "하루" if v == "오늘" else v) or "5일"
+    n, keys, sign = 1 if span == "오늘" else int(span[:-1]), FLOW_WHO[who], 1 if side == "사는 종목" else -1
+    rows = []
+    for x in got["rows"]:
+        if len(x["days"]) >= n:
+            rows.append({**x, **flow_sum(x["days"], n), "sector": sector_info(x["code"])[0] or "업종 미확인", "themes": sector_info(x["code"])[1]})
+    last = max(x["days"][0]["date"] for x in got["rows"])
+    st.markdown(f"**{len(rows)}종목을 조사했어요** ({got['time']}, {int(last[4:6])}/{int(last[6:])} 장 마감까지의 수급)" + (f", 못 받은 {got['fail']}종목은 뺐어요" if got["fail"] else ""))
+    total = {k: sum(x[k] for x in rows) for k in ("frgn", "orgn")}
+    st.markdown(f"<div style='font-size:14px'>조사한 종목을 모두 더하면 외국인 <b style='color:{color(total['frgn'])}'>{flow_won(total['frgn'])}</b>, 기관 <b style='color:{color(total['orgn'])}'>{flow_won(total['orgn'])}</b></div>", unsafe_allow_html=True)
+    # 섹터별로 더해서 돈이 들어온 곳과 나간 곳
+    sums = {}
+    for x in rows:
+        sums.setdefault(x["sector"], []).append(sum(x[k] for k in keys))
+    rank = sorted(((t, sum(v), len(v)) for t, v in sums.items()), key=lambda v: (v[0] == "업종 미확인", -v[1] * sign))
+    big = max((abs(v) for _, v, _ in rank), default=0) or 1
+    st.markdown(f"##### 섹터별 {'외국인+기관' if who == '둘 다' else who} 순매수 ({'하루' if n == 1 else span})")
+    st.markdown("".join(f"<div style='display:flex;align-items:center;gap:8px;font-size:14px;padding:3px 0'><span style='width:38%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'>{html.escape(t)} <span style='font-size:12px;opacity:.6'>{c}</span></span>"
+                        f"<span style='flex:1;height:8px;border-radius:4px;background:#94a3b822'><span style='display:block;height:8px;border-radius:4px;width:{abs(v) / big * 100:.0f}%;background:{color(v)}'></span></span>"
+                        f"<b style='width:72px;text-align:right;white-space:nowrap;color:{color(v)}'>{flow_won(v)}</b></div>" for t, v, c in rank[:8]), unsafe_allow_html=True)
+    calm = st.toggle("덜 오른 종목만 (그 기간 등락이 +5% 이하)", key="flow_calm") if sign > 0 else False
+    fit = [x for x in rows if all(x[k] * sign > 0 for k in keys) and (not calm or (x["move"] is not None and x["move"] <= 5))]
+    themes = {}
+    for x in fit:
+        for t in x["themes"]:
+            themes.setdefault(t, []).append(x["code"])
+    hot = sorted((t for t in themes if len(themes[t]) > 1), key=lambda t: -len(themes[t]))[:15]
+    names = [f"섹터 · {t}" for t, _, _ in rank if any(x["sector"] == t for x in fit)] + [f"테마 · {t} ({len(themes[t])})" for t in hot]
+    if st.session_state.get("flow_pick") not in [None, "전체"] + names:
+        st.session_state["flow_pick"] = "전체"
+    pick = st.selectbox("섹터나 테마로 골라 보기", ["전체"] + names, key="flow_pick")
+    if pick.startswith("섹터 · "):
+        fit = [x for x in fit if x["sector"] == pick[5:]]
+    elif pick.startswith("테마 · "):
+        fit = [x for x in fit if x["code"] in themes[pick[5:pick.rindex(" (")]]]
+    run = lambda x: min(max(x[k + "_run"] * sign, 0) for k in keys)
+    for x in fit:
+        # 같은 테마가 여럿 잡힌 것부터 두 개만
+        x["theme"] = ", ".join(sorted(x["themes"], key=lambda t: -len(themes.get(t, [])))[:2])
+        x["sub"] = " · ".join(f"{t} {flow_won(x[k])}" + (f" {abs(x[k + '_run'])}일째" if x[k + "_run"] * sign > 1 else "") for k, t in (("frgn", "외국인"), ("orgn", "기관")))
+        x["sub2"] = f"거래량의 {sum(x[k + '_p'] for k in keys):+.1f}%" + (f", 그동안 주가 {x['move']:+.1f}%" if x["move"] is not None else "") + (f" · {x['theme']}" if x["theme"] else "")
+        x["frgn_won"], x["orgn_won"], x["run"] = round(x["frgn"]), round(x["orgn"]), run(x)
+    order = st.pills("순서", ["금액 큰 순", "비중 큰 순", "오래 산 순"], default="금액 큰 순", key="flow_order", label_visibility="collapsed", format_func=lambda v: "연속일 긴 순" if v == "오래 산 순" else v) or "금액 큰 순"
+    fit.sort(key={"금액 큰 순": lambda x: -sum(x[k] for k in keys) * sign, "비중 큰 순": lambda x: -sum(x[k + "_p"] for k in keys) * sign,
+                  "오래 산 순": lambda x: (-run(x), -sum(x[k] for k in keys) * sign)}[order])
+    st.markdown(f"##### {'외국인과 기관이 함께' if who == '둘 다' else who + '이'} {'산' if sign > 0 else '판'} 종목: {len(fit)}개")
+    result_cards("flow", fit, 40)
+    st.caption("금액은 순매수 수량에 그날 종가를 곱한 어림값이에요. 오늘 수급은 장이 끝난 뒤에 나와요. 외국인과 기관이 샀다고 꼭 오르는 것은 아니니, 종목을 눌러 차트 자리를 함께 보세요.")
+    if fit:
+        csv_button("수급", fit, BASE_COLS + [("sector", "섹터"), ("theme", "테마"), ("frgn_won", "외국인 순매수(원)"), ("orgn_won", "기관 순매수(원)"), ("run", "연속일"), ("move", "기간 등락률(%)")])
+
 def result_cards(where, rows, limit=60):
     """결과 목록. 누르면 차트가 펼쳐짐"""
     for x in rows[:limit]:
@@ -2260,7 +2493,8 @@ def result_cards(where, rows, limit=60):
         with keyed(f"card_{where}_{x['code']}"):
             st.markdown(f"<div style='display:flex;justify-content:space-between;gap:8px;padding:10px 2px'>"
                         f"<div style='min-width:0'><div style='font-size:17px;font-weight:700'>{html.escape(x['name'])} <span style='font-size:13px;opacity:.6'>차트 ›</span></div>"
-                        f"<div style='font-size:13px;opacity:.75'>{html.escape(x['sub'])}</div></div>"
+                        f"<div style='font-size:13px;opacity:.85'>{sector_tag(x['code'])}{html.escape(x['sub'])}</div>"
+                        + (f"<div style='font-size:12.5px;opacity:.65'>{html.escape(x['sub2'])}</div>" if x.get("sub2") else "") + f"</div>"
                         f"<div style='text-align:right;white-space:nowrap'><div style='font-size:17px;font-weight:700'>{price}</div>"
                         f"<div style='font-size:14px;font-weight:600;color:{color(x['pct'])}'>{'' if x.get('none') else f"{x['pct']:+.2f}%"}</div></div></div>", unsafe_allow_html=True)
             if st.button(f"{x['name']} 차트", key=f"pick_{where}_{x['code']}"):
@@ -2752,7 +2986,7 @@ def show_live():
                 f"<span><span style='opacity:.65'>총 매입</span> <b>{r['qty'] * r['avg']:,.0f}원</b></span>"
                 + (f"<span><span style='opacity:.65'>총 평가</span> <b>{r['qty'] * r['p']['price']:,.0f}원</b></span>" if r["p"] else "") + "</div>")
         card = (f"<div style='display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 8px;padding:10px 2px'>"
-                  f"<div><div style='font-size:17px;font-weight:700'>{name} <span style='font-size:13px;opacity:.6'>차트 ›</span></div><div style='font-size:13px;opacity:.7'>{info}</div></div>"
+                  f"<div><div style='font-size:17px;font-weight:700'>{name} <span style='font-size:13px;opacity:.6'>차트 ›</span></div><div style='font-size:13px;opacity:.85'>{sector_tag(r["code"])}{info}</div></div>"
                   f"<div style='text-align:right;margin-left:auto'>{right}</div>{sums}</div>")
         try:
             place = st.container(key=f"card_{r['i']}")
@@ -3806,7 +4040,7 @@ def my_stocks_tab():
     way_button(False)
     change_password()
 
-MENU = ["내 주식", "실시간 조회", "BB3+MACD", "음양", "신음양", "급등", "거래대금"]
+MENU = ["내 주식", "실시간 조회", "수급", "BB3+MACD", "음양", "신음양", "급등", "거래대금"]
 
 @st.cache_resource
 def name_box(us):
@@ -3884,10 +4118,12 @@ def country(us):
         def keep():  # 고른 메뉴를 다시 눌러도 꺼지지 않게
             st.session_state[key] = st.session_state[key] or st.session_state.get(key + "_was", MENU[0])
             st.session_state[key + "_was"] = st.session_state[key]
-        pick = st.pills("메뉴", MENU, default=MENU[0], key=key, label_visibility="collapsed", on_change=keep)
+        pick = st.pills("메뉴", [m for m in MENU if m != "수급" or not us], default=MENU[0], key=key, label_visibility="collapsed", on_change=keep)
     search_box(us)
     if pick == "실시간 조회":
         hot_tab(us)
+    elif pick == "수급":
+        flow_tab()
     elif pick == "BB3+MACD":
         bb3_tab(us)
     elif pick == "음양":
