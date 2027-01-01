@@ -880,17 +880,21 @@ def load_rows():
                 return parse_stocks(MY_STOCKS)
         return [{**x, "acc": join_acc(x["acc"], "")} for x in state["rows"]], []
 
-def save_rows(rows):
+def save_rows(rows, money=None):
+    """money를 주면 금액까지 한 번에 저장 (매도처럼 둘이 함께 바뀔 때)"""
     rows = [{k: r[k] for k in ("name", "code", "qty", "avg", "acc")} for r in rows]
     files = {"stocks.txt": {"content": _box().encrypt(json.dumps(rows, ensure_ascii=False).encode()).decode()}}
     state = store_state()
+    if money is not None:
+        money = {**{k: v for k, v in state["money"].items() if k[0:1] == "@"}, **money}
+        files["money.txt"] = {"content": _box().encrypt(json.dumps(money, ensure_ascii=False).encode()).decode()}
     with state["lock"]:
         gid = state["id"] or next((g["id"] for g in _github("GET", "/gists?per_page=100") if g.get("description") == GIST_NAME), None)
         if gid:
             _github("PATCH", f"/gists/{gid}", json={"files": files})
         else:
             gid = _github("POST", "/gists", json={"description": GIST_NAME, "public": False, "files": files})["id"]
-        state.update(id=gid, rows=rows, time=time.time())
+        state.update(id=gid, rows=rows, time=time.time(), **({} if money is None else {"money": money}))
 
 def load_money():
     """계좌별 {계좌: [투자금액, 추가 투입금액, 0, 예수금 보정]}. load_rows가 함께 받아 둔 것"""
@@ -957,18 +961,19 @@ def save_money(money, extra=None):
         _github("PATCH", f"/gists/{state['id']}", json={"files": {"money.txt": {"content": text}}})
         state["money"] = money
 
-def store(rows, message):
+def store(rows, message, money=None):
     """저장하고 화면을 새로 그림. 되돌리기용으로 전 상태를 남김"""
     try:
         try:
             before = load_rows()[0]
         except StoreError:
             before = None
-        save_rows(rows)
+        was = dict(store_state()["money"])
+        save_rows(rows, money)
     except StoreError as e:
         st.error(str(e))
         return
-    st.session_state["undo"] = before
+    st.session_state["undo"], st.session_state["undo_money"] = before, was if money is not None else None
     st.session_state["said"] = message
     st.session_state["my_chart"] = None
     st.session_state["form_no"] = st.session_state.get("form_no", 0) + 1
@@ -1595,7 +1600,7 @@ def edit_stocks():
             return
         broker_form(False, rows)
         if st.session_state.get("undo") is not None and st.button("방금 바꾼 것 되돌리기", key="undo_go"):
-            store(st.session_state["undo"], "되돌렸어요.")
+            store(st.session_state["undo"], "되돌렸어요.", st.session_state.get("undo_money"))
 
 def broker_form(us, rows):
     """증권사만 고르면 계좌가 생기고 바로 그 계좌 창이 열림"""
@@ -1635,10 +1640,11 @@ def acc_head(us, acc, title, right="", more=""):
 def empty_heads(us, rows, broker=None):
     """아직 종목이 없는 계좌들의 이름 줄. broker가 없으면 종목이 하나도 없는 증권사만"""
     used, seen = {flat(x["acc"]) for x in rows}, {split_acc(x["acc"])[0] for x in rows}
-    for a in made_accs(us):
+    cash = {} if us else {a: v for a, v in cash_left(rows, load_money()).items() if a in idle_accs(rows, load_money()) and v}
+    for a in sorted(set(made_accs(us)) | set(cash)):
         b, n = split_acc(a)
-        if flat(a) not in used and (b == broker if broker else b not in seen):
-            acc_head(us, a, f"{b} {acc_label(n)}", "<span style='font-size:13px;opacity:.7'>아직 종목이 없어요</span>")
+        if flat(a) not in used and (b == broker if broker else b not in seen or a in cash):
+            acc_head(us, a, f"{b} {acc_label(n)}", f"<span style='font-size:13px;opacity:.7'>{f'종목 없음 · 예수금 {cash[a]:,.0f}원' if a in cash else '아직 종목이 없어요'}</span>")
 
 def desk_view(us, first, tab):
     """계좌 창: 계좌를 고르고 그 계좌의 종목만 추가하고 고침"""
@@ -1649,18 +1655,18 @@ def desk_view(us, first, tab):
         st.error(str(e))
         return
     broker, no = split_acc(first)[0], st.session_state.get("desk_no", 0)
-    accs = sorted({a for a in [x["acc"] for x in items] + made_accs(us) + [first] if split_acc(a)[0] == broker})
+    accs = sorted({a for a in [x["acc"] for x in items] + made_accs(us) + [first] + ([] if us else list(idle_accs(rows, load_money()))) if split_acc(a)[0] == broker})
     names, acc = [split_acc(a)[1] for a in accs], first
     if len(accs) > 1:
         got = st.pills("계좌", names, default=split_acc(first)[1], format_func=acc_label, key=f"desk_acc_{no}", label_visibility="collapsed")
         acc = accs[names.index(got)] if got in names else first
     mine = [i for i, x in enumerate(items) if flat(x["acc"]) == flat(acc)]
-    menu = ["종목 추가"] + (["고치기"] if mine else []) + ((["모으기", "배당"] if mine else []) if us else ["투자금액"])
+    menu = ["종목 추가"] + (["고치기"] if mine else []) + (["팔기"] if mine and not us else []) + ((["모으기", "배당"] if mine else []) if us else ["투자금액"])
     what = st.pills("할 일", menu, default=tab if tab in menu else menu[0], key=f"desk_tab_{no}_{len(menu)}", label_visibility="collapsed") or menu[0]
     if us:
         {"종목 추가": us_add, "고치기": us_edit, "모으기": plan_form, "배당": us_div}[what](items, mine, acc, no)
     else:
-        {"종목 추가": kr_add, "고치기": kr_edit, "투자금액": kr_money}[what](items, mine, acc, no)
+        {"종목 추가": kr_add, "고치기": kr_edit, "팔기": kr_sell, "투자금액": kr_money}[what](items, mine, acc, no)
     said = st.session_state.pop("desk_said", None)
     if said:
         st.success(said)
@@ -1699,7 +1705,9 @@ def desk_view(us, first, tab):
         elif make or drop:
             new = join_acc(broker, name) if make else acc
             try:
-                save_made(us, [a for a in made_accs(us) if flat(a) != flat(new)] + ([new] if make else []))
+                made = [a for a in made_accs(us) if flat(a) != flat(new)] + ([new] if make else [])
+                # 국내 계좌를 지우면 적어 둔 금액도 같이 지움
+                save_money({a: v for a, v in load_money().items() if make or us or flat(a) != flat(new)}, {"@us" if us else "@kr": sorted(set(made))})
             except StoreError as e:
                 st.error(str(e))
                 return
@@ -1749,6 +1757,44 @@ def move_acc(items, us, acc, key):
     accs = sorted({x["acc"] for x in items} | set(made_accs(us)) | {acc})
     return st.selectbox("계좌", accs, index=accs.index(acc), key=key) if len(accs) > 1 else acc
 
+SELL_TAX, SELL_FEE = 0.002, 0.00015  # 증권거래세(농특세 포함, 2026년부터 0.20%)와 온라인 수수료 어림값
+
+def sell_cost(name, amount):
+    """팔 때 빠지는 세금과 수수료 어림값. ETF는 거래세가 없음"""
+    return round(amount * (SELL_FEE + (0 if is_fund(name) else SELL_TAX)))
+
+def kr_sell(rows, mine, acc, no):
+    """판 만큼 수량을 줄이고, 들어온 돈이 예수금에 더해지게 확정손익을 적음"""
+    i = st.selectbox("판 종목", mine, key=f"sell_{no}_{acc}", format_func=lambda i: f"{rows[i]['name']} {rows[i]['qty']:,.0f}주")
+    x, now = rows[i], price_box("kr")["data"].get(rows[i]["code"])
+    with st.form(f"sell_form_{no}_{i}", border=False):
+        c1, c2 = st.columns(2)
+        qty = c1.number_input("판 수량 (주)", min_value=0, max_value=int(x["qty"]), value=int(x["qty"]), step=1, key=f"sell_q_{no}_{i}")
+        price = c2.number_input("판 가격 (1주, 원)", min_value=0.0, value=None, step=1.0, format="%.0f", key=f"sell_p_{no}_{i}",
+                                placeholder=f"지금 {now[0]['price']:,.0f}" if now and now[0] else "예: 70000")
+        fee = st.text_input("세금 · 수수료 (원)", placeholder="비워 두면 자동으로 계산해요", key=f"sell_f_{no}_{i}")
+        go = st.form_submit_button("팔았어요", type="primary", use_container_width=True)
+    st.caption(f"평균 {x['avg']:,.0f}원에 산 종목이에요. 여러 번 나눠 파셨으면 평균 판 가격을 적어 주세요. 들어온 돈은 예수금에 저절로 더해지고, 투자금액은 그대로 있어요.")
+    if not go:
+        return
+    paid = read_won(fee) if fee.strip() else None
+    if not qty or not price:
+        st.error("판 수량과 판 가격을 적어 주세요.")
+    elif fee.strip() and paid is None:
+        st.error("세금 · 수수료를 숫자로 적어 주세요.")
+    else:
+        money, got = load_money(), qty * price
+        paid = sell_cost(x["name"], got) if paid is None else paid
+        gain = round(got - paid - qty * x["avg"])
+        old = money.get(acc, [0, 0, 0, 0])
+        if not old[0] + old[1]:  # 금액을 안 적은 계좌: 팔기 전 총 매입이 투자금액
+            old = [round(sum(rows[k]["qty"] * rows[k]["avg"] for k in mine)), 0, 0, 0]
+        money[acc] = [old[0], old[1], 0, old[3] + gain]
+        left = x["qty"] - qty
+        new = rows[:i] + ([{**x, "qty": left}] if left > 0 else []) + rows[i + 1:]
+        store(new, f"{x['name']} {qty:,}주를 팔았어요. 들어온 돈 {got - paid:,.0f}원 (세금 · 수수료 {paid:,.0f}원 뺌), 손익 {gain:+,.0f}원이에요. "
+              + (f"{left:,.0f}주 남았어요." if left > 0 else "모두 파셨어요."), money)
+
 def kr_edit(rows, mine, acc, no):
     i = st.selectbox("고칠 종목", mine, key=f"which_{no}_{acc}", format_func=lambda i: f"{rows[i]['name']} {rows[i]['qty']:,.0f}주")
     x = rows[i]
@@ -1760,6 +1806,7 @@ def kr_edit(rows, mine, acc, no):
         c3, c4 = st.columns(2)
         keep = c3.form_submit_button("고친 내용 저장", type="primary", use_container_width=True)
         drop = c4.form_submit_button("이 종목 지우기", use_container_width=True)
+    st.caption("파신 것은 여기서 고치지 말고 위의 **팔기**에 적어 주세요. 그래야 예수금과 손익이 맞아요.")
     if drop or (keep and qty == 0):
         store(rows[:i] + rows[i + 1:], f"{x['name']}을(를) 지웠어요.")
     elif keep:
@@ -3344,9 +3391,14 @@ def totals(rows):
     return (ok, sum(r["qty"] * r["avg"] for r in ok), sum(r["qty"] * r["p"]["price"] for r in ok),
             sum(r["qty"] * r["p"]["diff"] for r in ok))
 
-def principal(rows, money):
+def idle_accs(rows, money, broker=None):
+    """종목은 다 팔고 돈만 남은 계좌들"""
+    have = {r["acc"] for r in rows}
+    return {a for a, v in money.items() if a not in have and any(v) and (not broker or split_acc(a)[0] == broker)}
+
+def principal(rows, money, idle=()):
     """(투자금액, 추가 투입금액, 예수금 합계, 총 매입을 투자금액으로 친 계좌 수). 아무것도 안 적은 계좌는 총 매입이 투자금액"""
-    accs, left = {r["acc"] for r in rows}, cash_left(rows, money)
+    accs, left = {r["acc"] for r in rows} | set(idle), cash_left(rows, money)
     auto = {a for a in accs if not sum(money.get(a, [0, 0])[:2])}
     base = sum(round(sum(r["qty"] * r["avg"] for r in rows if r["acc"] == a)) if a in auto else money[a][0] for a in accs)
     return base, sum(money[a][1] for a in accs - auto), sum(max(left[a] or 0, 0) for a in accs), len(auto)
@@ -3365,7 +3417,7 @@ def note_text(rows, money, got):
     ok, cost, value, _ = totals(rows)
     if len(ok) < len(rows):
         return ""
-    base, extra, _, _ = principal(rows, money)
+    base, extra, _, _ = principal(rows, money, idle_accs(rows, money))
     return (f"자산노트 주식 / 투자금액 {f'{base + extra:,.0f}' if base + extra else '미입력'} / 총매입 {cost:,.0f} / 총평가 {value:,.0f}"
             f" / 총손익 {value - cost:+,.0f} / {dt.fromtimestamp(got, KST):%Y-%m-%d %H:%M}")
 
@@ -3447,30 +3499,30 @@ def show_live():
     text = note_text(rows, money, got)
     send_note(text)
     st.markdown(f"<span class='for-note' style='display:none'>{text}</span>", unsafe_allow_html=True)
-    whole = rows
+    whole, idle = rows, idle_accs(rows, money)
     # 증권사 고르기, 한 증권사에 계좌가 여럿이면 계좌도 고르기
     by, brokers, merged = "broker", sorted({r["broker"] for r in rows}), False
     if len(brokers) > 1:
         pick = st.pills("증권사", ["종합", "전체"] + brokers, default="전체", key="pick_broker", label_visibility="collapsed")
         merged = pick == "종합"
         if pick in brokers:
-            rows = [r for r in rows if r["broker"] == pick]
+            rows, idle = [r for r in rows if r["broker"] == pick], idle_accs(whole, money, pick)
     if len({r["broker"] for r in rows}) == 1:
         by, names = "account", sorted({r["account"] for r in rows})
         if len(names) > 1:
             pick = st.pills("계좌", [""] + names, default="", key="pick_acc", label_visibility="collapsed",
                             format_func=lambda n: acc_label(n) if n else "모든 계좌")
             if pick:
-                rows = [r for r in rows if r["account"] == pick]
+                rows, idle = [r for r in rows if r["account"] == pick], set()
     ok, cost, value, today = totals(rows)
     profit = value - cost
     if ok:
         prev = value - today
-        base, extra, cash, empty = principal(rows, money)
+        base, extra, cash, empty = principal(rows, money, idle)
         put = f"{base + extra:,.0f}" if base + extra else "미입력"
-        note = " · ".join(([f"추가 {extra:,.0f} 포함"] if extra else []) + (["총 매입으로 자동 계산" if empty == len({r["acc"] for r in rows}) else f"{empty}개 계좌는 총 매입으로 계산"] if empty else []))
+        note = " · ".join(([f"추가 {extra:,.0f} 포함"] if extra else []) + (["총 매입으로 자동 계산" if empty == len({r["acc"] for r in rows} | idle) else f"{empty}개 계좌는 총 매입으로 계산"] if empty else []))
         folded = st.session_state.get("sum_fold", False)
-        left = {a: v for a, v in cash_left(rows, money).items() if a in {r["acc"] for r in rows}}
+        left = {a: v for a, v in cash_left(rows, money).items() if a in {r["acc"] for r in rows} | idle}
         known = any(v is not None for v in left.values())
         hint = ("적으면 투자금액에 더해져요" if not known else "투자금액보다 많이 샀어요. 실제 금액을 적어 주세요"
                 if any((v or 0) < 0 for v in left.values()) else "자동 계산")
