@@ -3228,12 +3228,69 @@ def sign_view():
         keep_signs(True)
         st.rerun(scope="fragment")
 
+LIGHT_DAYS = (10, 15, 20, 30, 40)
+
+def light_state(rows):
+    """시장 신호등: 가자(지수평균 세 번)를 다섯 기간으로 보고 초록이 몇 개인지. rows는 옛날부터 [(날짜, 시, 고, 저, 종)]. 자료가 모자라면 None"""
+    if len(rows) < 300:
+        return None
+    close = pd.Series([x[4] for x in rows], dtype=float)
+    lines = []
+    for n in LIGHT_DAYS:
+        x = close
+        for _ in range(3):
+            x = x.ewm(span=n, adjust=False).mean()
+        lines.append((x.diff() > 0).to_numpy())
+    count = np.sum(lines, axis=0)
+    change = [i for i in range(200, len(rows)) if count[i] != count[i - 1]]
+    each = []
+    for on in lines:
+        k = len(on) - 1
+        while k > 200 and on[k - 1] == on[-1]:
+            k -= 1
+        each.append((bool(on[-1]), rows[k][0]))
+    # 지난 시세에 그대로 해 봄: 종가로 본 개수만큼을 다음 날 종가에 맞추고, 바꾼 금액의 0.1%를 비용으로
+    start, move = 200, close.pct_change().fillna(0).to_numpy()
+    hold = np.r_[0, 0, count[:-2] / 5]
+    grow = 1 + hold * move - np.abs(np.diff(np.r_[0, hold])) * 0.001
+    way, keep = np.cumprod(grow[start:]), np.cumprod(1 + move[start:])
+    score = lambda e: ((e[-1] - 1) * 100, (1 - e / np.maximum.accumulate(e)).max() * 100)
+    return {"count": int(count[-1]), "day": rows[-1][0], "close": rows[-1][4], "each": each, "from": rows[start][0], "way": score(way), "keep": score(keep),
+            "log": [(rows[i][0], int(count[i - 1]), int(count[i])) for i in change[-6:]][::-1]}
+
+def light_view():
+    """시장이 오르는 힘만큼만 투자하는 방법"""
+    client = ready_client()
+    if not client:
+        return
+    with st.spinner("시장을 보는 중..."):
+        y = light_state(five_years(client, "069500"))  # 코스피200 ETF
+    if not y:
+        st.warning("시장 시세를 받지 못했어요. 잠시 뒤에 다시 눌러 주세요.")
+        return
+    n, lamp = y["count"], lambda on: f"<span style='display:inline-block;width:30px;height:30px;border-radius:50%;background:{'#12a838' if on else '#e5383b'}'></span>"
+    word = "강해요" if n >= 4 else "보통이에요" if n == 3 else "약해요" if n else "쉬는 중이에요"
+    st.markdown(f"<div style='border:1px solid rgba(128,128,128,.35);border-radius:16px;padding:18px 16px;margin-bottom:14px'><div style='font-size:14px;opacity:.8'>한국 시장 (코스피200), {dots(y['day'])} 종가</div>"
+                f"<div style='font-size:24px;font-weight:700;margin:2px 0 12px'>초록 {n}개, {word}</div><div style='display:flex;justify-content:space-between;max-width:320px;text-align:center'>"
+                + "".join(f"<div>{lamp(on)}<div style='font-size:12.5px;opacity:.8'>{d}일</div></div>" for d, (on, _) in zip(LIGHT_DAYS, y["each"])) +
+                f"</div><div style='font-size:17px;font-weight:700;margin-top:14px'>규칙대로면 주식은 전체의 {n * 20}%, 현금은 {100 - n * 20}%</div></div>", unsafe_allow_html=True)
+    st.markdown("**쓰는 법**\n\n1. 초록 하나에 투자금의 20%씩이에요. 초록 3개면 60%만 주식으로 두어요.\n2. 장이 끝난 뒤 개수가 바뀌었을 때만 다음 날 맞춰요.\n3. 시험은 **코스피200 ETF 하나**로 한 것이에요. 종목마다 사고파는 신호가 아니에요.")
+    if y["log"]:
+        st.markdown("**최근에 바뀐 날**\n\n" + "\n".join(f"- {dots(d)}: {a}개 → **{b}개**" for d, a, b in y["log"]))
+    with st.expander("지난 시세로 해 본 결과"):
+        st.markdown(f"코스피200 ETF, {dots(y['from'])}부터\n\n| | 이 방법 | 그냥 보유 |\n|---|---|---|\n| 번 비율 | {y['way'][0]:+.0f}% | {y['keep'][0]:+.0f}% |\n| 가장 크게 줄었을 때 | -{y['way'][1]:.0f}% | -{y['keep'][1]:.0f}% |\n\n"
+                    "바꿀 때마다 0.1%의 비용을 뺐고, 배당과 현금 이자는 넣지 않았어요. 크게 오르는 해에는 그냥 들고 있는 것보다 덜 벌어요. 앞으로도 같다는 뜻은 아니에요.")
+    st.caption("가자는 종가를 지수평균으로 세 번 다듬은 선이고, 올라가면 초록이에요. 장중에는 색이 바뀔 수 있으니 장이 끝난 뒤에 보세요.")
+
 @st.fragment
 def eum_tab(us=False):
     me = "ueum" if us else "eum"
-    way = st.pills("찾는 방법", ["강한 추세", "전체 찾기"] if us else ["강한 추세", "신호 기록", "전체 찾기"], default="강한 추세", key=f"{me}_way", label_visibility="collapsed") or "강한 추세"
+    way = st.pills("찾는 방법", ["강한 추세", "전체 찾기"] if us else ["강한 추세", "시장 신호등", "신호 기록", "전체 찾기"], default="강한 추세", key=f"{me}_way", label_visibility="collapsed") or "강한 추세"
     if way == "강한 추세":
         strong_view(us)
+        return
+    if way == "시장 신호등":
+        light_view()
         return
     if way == "신호 기록":
         sign_view()
