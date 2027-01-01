@@ -1280,14 +1280,52 @@ def read_us(lines, codes, price):
             out[sym] = row
     return list(out.values())
 
-def read_cards(lines, codes, price):
-    """토스나 카카오페이처럼 종목마다 '내 평균 ○○원'이 적힌 화면: ([{sym, exch, name, qty, avg, sure}], 이름을 못 읽은 수).
-    종목 하나는 앞 '내 평균' 다음부터 이번 '내 평균'까지. 평가금액 - 손익 = 수량 x 평균이 맞는지로 확인"""
+def us_names(codes):
+    """{붙여 쓴 이름: 종목 기호}. 자주 쓰는 한글 이름이 먼저"""
     names = {flat(name): sym for sym, (_, name) in codes.items()}
     for name, sym in US_FAMOUS.items():
         if sym in codes:
             for form in (r"\s*\([A-Z]+\)$", r"\s*\(.*\)$"):
                 names[flat(re.sub(form, "", name))] = sym
+    return names
+
+def is_orders(lines):
+    """잔고가 아니라 주문내역 화면인지"""
+    text = ["".join(w) for *_, w in lines]
+    return sum("구매완료" in t or "판매완료" in t for t in text) >= 1 and not any("평균" in t for t in text)
+
+def read_orders(lines, codes):
+    """주문내역의 '주식 모으기'에서 하루에 모으는 금액: {종목 기호: 원}. 같은 날 같은 종목을 두 번 모으면 더함"""
+    names, out, sym, last, day, first = us_names(codes), {}, None, None, 0, {}
+    for *_, words in lines:
+        text = "".join(words)
+        if re.match(r"20\d\d년", text):
+            day += 1
+        elif "모으기" in text:
+            if last and first.setdefault(last[0], day) == day:  # 여러 날이 보이면 맨 위(최근) 날만
+                out[last[0]] = out.get(last[0], 0) + last[1]
+            last = None
+        elif "구매완료" in text:
+            m = re.search(r"\((\d[\d,]*)", text)
+            won = m[1] if m else ""
+            if re.search(r",\d{4,}$", won):  # 뒤의 '원'을 숫자로 잘못 읽음
+                won = re.sub(r"(,\d{3})\d+$", r"\1", won)
+            elif "," not in won and len(won) > 4 and won[-4] == "1":  # 쉼표를 1로 잘못 읽음
+                won = won[:-4] + won[-3:]
+            won = float(won.replace(",", "") or 0)
+            last = (sym, won) if sym and 1000 <= won <= 1e7 else None
+            sym = None
+        elif not re.search(r"\d", text):
+            text = [re.sub(r"[^A-Za-z가-힣&]", "", t) for t in words]
+            one = "".join(text)
+            got = one if one in codes and len(one) > 1 else (match_name([t for t in text if t], names) or (None,))[0]
+            sym = got or sym
+    return out
+
+def read_cards(lines, codes, price):
+    """토스나 카카오페이처럼 종목마다 '내 평균 ○○원'이 적힌 화면: ([{sym, exch, name, qty, avg, sure}], 이름을 못 읽은 수).
+    종목 하나는 앞 '내 평균' 다음부터 이번 '내 평균'까지. 평가금액 - 손익 = 수량 x 평균이 맞는지로 확인"""
+    names = us_names(codes)
     nice, blocks, block = {v: re.sub(r"\s*\([A-Z]+\)$", "", k) for k, v in US_FAMOUS.items()}, [], []
     for i, (y, h, words) in enumerate(lines):
         nums = us_numbers(words)
@@ -1349,8 +1387,10 @@ def read_cards(lines, codes, price):
 
 @st.cache_data(ttl=600, max_entries=10, show_spinner="캡처를 읽는 중이에요. 몇 초 걸려요...")
 def read_any(raw, force_us):
-    """캡처 한 장 읽기: (국내 종목들, 미국 종목들, 못 읽은 수). 캡처는 저장하지 않고 읽은 결과만 잠깐 기억"""
+    """캡처 한 장 읽기: (국내 종목들, 미국 종목들, 못 읽은 수, 주문내역이면 {종목: 매일 모으는 원}). 캡처는 저장하지 않고 읽은 결과만 잠깐 기억"""
     lines = ocr_lines(raw)
+    if is_orders(lines):
+        return [], [], 0, read_orders(ocr_lines(raw, True), load_us_codes())
     kr, us = us_part(lines, force_us)
     def price(codes):
         client, box = get_kis_client(), {"data": {}}
@@ -1360,12 +1400,12 @@ def read_any(raw, force_us):
     if sum("평균" in "".join(w) for *_, w in lines) >= 1:
         cards, missed = read_cards(ocr_lines(raw, True), load_us_codes(), price)
         if cards:
-            return [], cards, missed
+            return [], cards, missed, None
     return (read_holdings(kr, load_codes(), lambda codes: {c: v["price"] for c, v in price(codes).items()}) if kr else [],
-            read_us(us, load_us_codes(), price) if us else [], 0)
+            read_us(us, load_us_codes(), price) if us else [], 0, None)
 
-def us_shot_form(found, no, rows):
-    """캡처에서 찾은 미국주식을 확인하고 등록"""
+def us_shot_form(found, no, rows, daily={}):
+    """캡처에서 찾은 미국주식을 확인하고 등록. daily: 주문내역에서 읽은 매일 모으는 금액(원)"""
     unsure = sum(not x["sure"] for x in found.values())
     st.markdown(f"**🌎 미국주식 {len(found)}종목을 찾았어요.** " + (f"⚠️ 표시 {unsure}종목은 숫자를 꼭 확인해 주세요." if unsure else "숫자가 맞는지 한 번만 봐 주세요."))
     try:
@@ -1375,14 +1415,16 @@ def us_shot_form(found, no, rows):
         return
     with st.form(f"us_shot_{no}_{'_'.join(found)}", border=False):
         broker, account = pick_acc(items + rows, st.session_state.get("us_acc", ""))
-        unit = st.selectbox("매일 모으기 단위", list(US_UNITS), key=f"uu_{no}")
+        unit = st.selectbox("매일 모으기 단위", list(US_UNITS), key=f"uu_{no}_{bool(daily)}")
+        if daily:
+            st.caption(f"주문내역에서 매일 모으는 금액을 {sum(x in daily for x in found)}종목 찾아 미리 적었어요.")
         picked = []
         for sym, x in found.items():
             use = st.checkbox(f"**{x['name']}** {sym}" + ("" if x["sure"] else " ⚠️ 확인해 주세요"), value=True, key=f"uuse_{no}_{sym}")
             c1, c2, c3 = st.columns(3)
             qty = c1.number_input("수량 (주)", min_value=0.0, value=float(x["qty"]) or None, step=0.000001, format="%.6f", key=f"uq_{no}_{sym}")
             avg = c2.number_input("평균 매수가 (달러)", min_value=0.0, value=float(x["avg"]) or None, step=0.01, format="%.4f", key=f"ua_{no}_{sym}")
-            amount = c3.number_input("매일 모으는 금액 (안 모으면 비우기)", min_value=0.0, value=None, step=1.0, format="%g", key=f"um_{no}_{sym}")
+            amount = c3.number_input("매일 모으는 금액 (안 모으면 비우기)", min_value=0.0, value=daily.get(sym), step=1.0, format="%g", key=f"um_{no}_{sym}_{daily.get(sym, 0):.0f}")
             picked.append((use, x, qty or 0, avg or 0, amount))
         go = st.form_submit_button("미국주식에 한 번에 등록하기", type="primary", use_container_width=True)
     st.caption("같은 계좌에 이미 있는 종목은 캡처의 수량과 평균 매수가로 바꿔요. 모으는 금액을 비워 두면 전에 적은 모으기는 그대로 둬요.")
@@ -1412,14 +1454,18 @@ def us_shot_form(found, no, rows):
             st.session_state["form_no"] -= 1
 
 def add_by_shot(rows, no, only_us=False):
-    st.caption("증권사 앱의 **잔고** 화면을 캡처해서 올려요. 국내와 미국 주식을 저절로 나눠요. 수량, 평가금액, 손익이 같이 보이면 가장 정확해요. 캡처는 저장하지 않아요.")
+    st.caption("증권사 앱의 **잔고** 화면을 캡처해서 올려요. 국내와 미국 주식을 저절로 나눠요. 수량, 평가금액, 손익이 같이 보이면 가장 정확해요. 주식 모으기를 하시면 **주문내역** 화면도 같이 올려 주세요. 매일 모으는 금액을 저절로 적어 드려요. 캡처는 저장하지 않아요.")
     shots = st.file_uploader("잔고 화면 캡처 (여러 장 가능)", type=["png", "jpg", "jpeg", "webp"], accept_multiple_files=True, key=f"shot_{only_us}_{no}")
     if not shots:
         return
-    found, usa = {}, {}
+    found, usa, daily, orders = {}, {}, {}, 0
     for shot in shots:
         try:
-            got, abroad, missed = read_any(shot.getvalue(), only_us)
+            got, abroad, missed, saving = read_any(shot.getvalue(), only_us)
+            if saving is not None:
+                orders += 1
+                for sym, won in saving.items():  # 여러 장에 겹친 주문은 한 번만
+                    daily[sym] = max(won, daily.get(sym, 0))
             if missed:
                 st.warning(f"{shot.name}에서 {missed}종목은 가려졌거나 글자가 흐려서 읽지 못했어요. 빠진 종목은 직접 추가해 주세요.")
         except Exception as e:
@@ -1434,11 +1480,14 @@ def add_by_shot(rows, no, only_us=False):
             if x["sym"] not in usa or (x["sure"] and not usa[x["sym"]]["sure"]):
                 usa[x["sym"]] = x
     if usa:
-        us_shot_form(usa, f"{only_us}_{no}", rows)
+        us_shot_form(usa, f"{only_us}_{no}", rows, daily)
         if not found:
             return
         st.divider()
         st.markdown("**🇰🇷 국내주식**")
+    if not found and orders:
+        st.warning("주문내역 화면만 있어요. 수량과 평균이 보이는 **잔고 화면도 같이** 올려 주세요. 주문내역에서는 매일 모으는 금액만 읽어요.")
+        return
     if not found:
         st.warning("종목을 찾지 못했어요. 종목 이름과 수량이 보이는 잔고 화면인지 확인해 주세요.")
         return
