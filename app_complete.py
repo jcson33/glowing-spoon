@@ -464,7 +464,7 @@ class KISClient:
                     if (out.get("bstp_kor_isnm") or "").strip():
                         sector_box()["names"][code] = out["bstp_kor_isnm"].strip()
                     return {"price": price, "diff": float(out.get("prdy_vrss") or 0),
-                            "pct": float(out.get("prdy_ctrt") or 0)}
+                            "pct": float(out.get("prdy_ctrt") or 0), "cap": num(out.get("hts_avls")) * 1e8 or num(out.get("lstn_stcn")) * price}
             except (requests.RequestException, ValueError):
                 pass
             time.sleep(0.06)
@@ -508,6 +508,23 @@ class KISClient:
                     "FID_DIV_CLS_CODE": "1", "FID_RANK_SORT_CLS_CODE": "1" if sell else "0", "FID_ETC_CLS_CODE": who})
                 found.update({x["code"]: x for x in rows})
         return found
+
+    def news(self, code):
+        """한국 종목의 가장 최근 뉴스 제목 (날짜, 제목). 없거나 못 받으면 None"""
+        self.pace()
+        try:
+            data = requests.get(self.cfg["BASE_URL"] + "/uapi/domestic-stock/v1/quotations/news-title", timeout=5, headers={
+                "content-type": "application/json; charset=utf-8", "authorization": f"Bearer {self.token}", "appkey": self.cfg["APP_KEY"],
+                "appsecret": self.cfg["APP_SECRET"], "tr_id": "FHKST01011800", "custtype": "P"}, params={
+                "FID_NEWS_OFER_ENTP_CODE": "", "FID_COND_MRKT_CLS_CODE": "", "FID_INPUT_ISCD": code, "FID_TITL_CNTT": "",
+                "FID_INPUT_DATE_1": "", "FID_INPUT_HOUR_1": "", "FID_RANK_SORT_CLS_CODE": "", "FID_INPUT_SRNO": ""}).json()
+            for x in data.get("output") or []:
+                day, title = str(x.get("data_dt") or ""), str(x.get("hts_pbnt_titl_cntt") or "").strip()
+                if title and len(day) == 8:
+                    return day, title
+        except (requests.RequestException, ValueError, AttributeError, TypeError):
+            pass
+        return None
 
     def get_daily_chart(self, ticker, days=95, until=None):
         try:
@@ -2619,9 +2636,149 @@ def bb3_tab(us=False):
         if rows:
             csv_button("미국BB3MACD" if us else "BB3MACD", rows, (US_COLS if us else BASE_COLS) + [("bb3", "BB3 터치"), ("macd", "MACD"), ("gap", "BB3 하단까지(%)"), ("back_text", "5일선 회복")])
 
+BIG = 4.5e12  # 시가총액 100위쯤 (2026년 말 4.7조 원)
+
+@st.cache_resource
+def eum_box():
+    return {"state": {}, "scan": {}}
+
+def eum_now(client, code):
+    """신음양 지금 상태. 10분 동안은 다시 받지 않음. 못 받으면 None"""
+    box = eum_box()["state"]
+    if code in box and time.time() - box[code][0] < 600:
+        return box[code][1]
+    rows = (client.get_us_chart if ":" in code else client.get_daily_chart)(code)
+    y = eum_state(rows)
+    if y:
+        last, before = rows[-1]["close"], rows[-2]["close"]
+        y.update(close=last, pct=(last / before - 1) * 100, day=rows[-1]["date"], stop=min(y["eum"], y["yang"]),
+                 inside=bool(y["above"] and y["spot"] in ("pull", "hold")))
+        box[code] = (time.time(), y)
+    time.sleep(0.06)
+    return y
+
+def strong_scan(us, tick):
+    """거래대금 30위 안에서 상승 추세인 종목. {market, rows, time, when}. 순위를 못 받으면 None"""
+    client = ready_client()
+    if not client:
+        return None
+    tick(0.02, "거래대금 상위 종목을 고르는 중...")
+    top = (client.us_rank("amount") if us else client.by_amount())[:30]
+    if not top:
+        nothing(client)
+        return None
+    market = eum_now(client, "US:AMS:SPY" if us else "069500")  # S&P500, 코스피200 ETF
+    rows = []
+    for i, x in enumerate(top):
+        tick(0.1 + 0.85 * (i + 1) / len(top), f"{x['name']} ({i + 1}/{len(top)})")
+        y = eum_now(client, x["code"])
+        if y and y["inside"]:
+            cap = 0 if us else (client.get_price(x["code"]) or {}).get("cap", 0)
+            rows.append({**y, **x, "rank": i + 1, "cap": cap, "news": None if us else client.news(x["code"])})
+    return {"market": market, "rows": rows, "count": len(top), "time": f"{dt.now(KST):%m월 %d일 %H:%M}", "when": time.time()}
+
+def stop_text(x, us):
+    far = (x["stop"] / x["price"] - 1) * 100 if x.get("price") else 0
+    return f"손절선 {'$' + format(x['stop'], ',.2f') if us else format(x['stop'], ',.0f') + '원'} ({far:+.1f}%)"
+
+def strong_mine(us):
+    """내 종목이 두 선 아래로 내려왔는지. 비밀번호를 넣은 사람에게만 보임"""
+    if st.session_state.get("my_ok") != login_box()["round"]:
+        st.caption("내 주식에서 비밀번호를 넣으면 내 종목의 매도 신호도 여기에 나와요.")
+        return
+    try:
+        mine = {x["code"]: x["name"] for x in (load_us() if us else load_rows()[0]) if x.get("code")}
+    except StoreError as e:
+        st.warning(str(e))
+        return
+    if not mine:
+        return
+    client = ready_client()
+    if not client:
+        return
+    bar, rows, miss = st.empty(), [], 0
+    for i, (code, name) in enumerate(mine.items()):
+        bar.progress((i + 1) / len(mine), f"내 종목을 보는 중: {name}")
+        y = eum_now(client, code)
+        if y:
+            rows.append({**y, "code": code, "name": name, "price": y["close"]})
+        else:
+            miss += 1
+    bar.empty()
+    down = sorted([x for x in rows if x["spot"] == "crash"], key=lambda x: x["crash"] or 999)
+    keep = sorted([x for x in rows if x["spot"] != "crash"], key=lambda x: x["stop"] / x["price"], reverse=True)
+    for x in down:
+        ago = "오래전부터" if x["crash"] is None else "오늘" if x["crash"] == 1 else f"{x['crash'] - 1}거래일 전에"
+        x["sub"], x["sub2"] = f"🔴 {ago} 두 선 아래. 규칙대로면 파는 자리", f"음 {x['eum']:,.{2 if us else 0}f} · 양 {x['yang']:,.{2 if us else 0}f}"
+    for x in keep:
+        x["sub"], x["sub2"] = stop_text(x, us), "상승 추세 유지" if x["inside"] else "두 선을 다 깨지는 않았지만 상승 추세도 아님"
+    st.markdown(f"##### 🔴 내 종목 매도 신호: {len(down)}개")
+    if down:
+        result_cards(("u" if us else "") + "strong_sell", down, 60)
+    else:
+        st.caption("두 선 아래로 내려온 내 종목이 없어요.")
+    if keep:
+        with st.expander(f"✅ 아직 손절선 위인 내 종목 {len(keep)}개 (손절선에 가까운 순)"):
+            result_cards(("u" if us else "") + "strong_keep", keep, 60)
+    if miss:
+        st.caption(f"상장한 지 얼마 안 됐거나 차트를 못 받은 {miss}종목은 뺐어요.")
+
+def strong_view(us):
+    """강한 추세: 거래대금 30위 안 + 상승 추세 + 시장 상태 + 내 종목 매도 신호"""
+    me, box = ("u" if us else "") + "strong", eum_box()["scan"]
+    again = st.button("새로 찾기", key=f"{me}_go")
+    got = box.get(us)
+    if again or not got or time.time() - got["when"] > 600:
+        if again:
+            eum_box()["state"].clear()
+        bar = st.progress(0.0, "찾는 중...")
+        new = strong_scan(us, lambda v, t: bar.progress(min(v, 1.0), t))
+        bar.empty()
+        if new:
+            box[us] = got = new
+    if not got:
+        return
+    m, name = got["market"], "미국 시장 (S&P500)" if us else "한국 시장 (코스피200)"
+    good = bool(m and m["inside"])
+    if m:
+        (st.success if good else st.warning)(f"**{name}: {'상승 추세예요' if good else '지금은 상승 추세가 아니에요'}**" + ("" if good else "\n\n규칙대로면 새로 사는 것은 쉬는 때예요."))
+    else:
+        st.info("시장 상태를 받지 못했어요.")
+    strong_mine(us)
+    fresh = lambda x: x["since"] is not None and x["since"] <= 6
+    for x in got["rows"]:
+        ago = "오래전" if x["since"] is None else "오늘" if x["since"] == 1 else f"{x['since'] - 1}거래일 전"
+        x["big"] = us or x["cap"] >= BIG
+        x["sub"] = f"거래대금 {x['rank']}위 · {ago} 통과 · {stop_text(x, us)}"
+        x["sub2"] = f"📰 {int(x['news'][0][4:6])}/{int(x['news'][0][6:])} {x['news'][1]}" if x.get("news") else ""
+        x["size"] = f"{x['cap'] / 1e12:.1f}" if x["cap"] else ""
+    st.markdown(f"**거래대금 {got['count']}위 안에서 찾았어요** ({got['time']})")
+    big = [x for x in got["rows"] if x["big"]]
+    for title, tag, part in (("🔥 막 시작된 추세", "new", sorted([x for x in big if fresh(x)], key=lambda x: (x["since"], x["rank"]))),
+                             ("📈 추세 이어가는 중", "hold", [x for x in big if not fresh(x)]),
+                             ("⚡ 이슈 종목 (작은 회사)", "issue", sorted([x for x in got["rows"] if not x["big"]], key=lambda x: (x["since"] or 999, x["rank"])))):
+        if tag == "issue" and us:
+            continue
+        st.markdown(f"##### {title}: {len(part)}개")
+        if tag == "issue" and part:
+            st.caption("시가총액 4조 5천억 원이 안 되거나 크기를 모르는 종목이에요. 작은 급등주까지 넣은 5년 시험에서는 평균 손실이었으니 조심하세요.")
+        result_cards(f"{me}_{tag}", part, 30)
+    with st.expander("규칙과 5년 시험 결과"):
+        st.markdown("1. **종목**: 큰 회사이면서 거래대금 30위 안\n2. **시장**: 시장도 상승 추세일 때만 새로 사기\n3. **사기**: 음선이 양선 위로 올라오고 주가가 두 선 위일 때\n"
+                    "4. **팔기**: 종가가 두 선 아래로 내려오면 다음 날 아침에 모두\n5. **다시 사기**: 두 선 위로 돌아오면 다시\n6. **금액**: 한 종목에 전체의 10분의 1까지")
+        st.markdown("한국 주식 2021년 말~2026년 말 시험: 이긴 비율 **32%**, 한 번에 평균 **+3.6%**, 10종목에 나누면 5년 **+78%** (시장 +59%), 중간에 가장 크게 줄었을 때 **-40%**. "
+                    "여러 방법 가운데 좋았던 것을 고른 숫자라 실제로는 이보다 못할 수 있어요." + (" 미국 주식으로는 시험하지 않았어요." if us else ""))
+    st.caption("장중에는 신호가 바뀔 수 있어요. 장이 끝난 뒤 종가로 확인하세요. 손절선은 음선과 양선 가운데 낮은 쪽이고 날마다 바뀌어요.")
+    if got["rows"]:
+        csv_button("미국강한추세" if us else "강한추세", got["rows"], (US_COLS if us else BASE_COLS + [("size", "시가총액(조)")]) + [("eum", "음"), ("yang", "양"), ("stop", "손절선"), ("text", "상태")])
+
 @st.fragment
 def eum_tab(us=False):
     me = "ueum" if us else "eum"
+    way = st.pills("찾는 방법", ["강한 추세", "전체 찾기"], default="강한 추세", key=f"{me}_way", label_visibility="collapsed") or "강한 추세"
+    if way == "강한 추세":
+        strong_view(us)
+        return
     with st.expander("지난 5년 검증 (이 방법이 통했는지)"):
         yang_test_many(us, True)
     count = st.slider("조사 종목 수 (거래대금 순)", 50, 200 if us else 300, 100 if us else 150, 50, key=f"{me}_n")
