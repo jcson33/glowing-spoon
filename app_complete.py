@@ -2772,12 +2772,228 @@ def strong_view(us):
     if got["rows"]:
         csv_button("미국강한추세" if us else "강한추세", got["rows"], (US_COLS if us else BASE_COLS + [("size", "시가총액(조)")]) + [("eum", "음"), ("yang", "양"), ("stop", "손절선"), ("text", "상태")])
 
+# 신호 기록: 나온 신호를 저절로 적어 두고 규칙대로 사고팔았다면 어땠는지 봄 (실제 주문은 하지 않음)
+@st.cache_resource
+def sign_box():
+    return {"list": None, "slot": "", "tried": 0.0, "busy": False, "err": "", "time": "", "lock": threading.Lock()}
+
+def closed_days(rows):
+    """장이 끝난 날까지만. 장중에는 오늘 봉을 뺌"""
+    now = dt.now(KST)
+    if rows and rows[-1]["date"] == f"{now:%Y%m%d}" and now.time() < datetime.time(15, 40):
+        rows = rows[:-1]
+    return rows or []
+
+def sign_lines(rows):
+    """날마다 (음, 양). 자료가 모자란 날은 None"""
+    mid = lambda i, n: (max(x["high"] for x in rows[i - n + 1:i + 1]) + min(x["low"] for x in rows[i - n + 1:i + 1])) / 2
+    return [(mid(i, 26), mid(i, 52)) if i >= 51 else None for i in range(len(rows))]
+
+def sign_starts(rows, days=5):
+    """최근 며칠 안에 새로 사는 신호가 난 자리(번호)들. 벌써 깨진 것도 넣어야 짧은 손실이 빠지지 않음"""
+    found, every = None, []
+    for i, v in enumerate(sign_lines(rows)):
+        if v is None:
+            continue
+        c = rows[i]["close"]
+        if v[0] <= v[1] or c < min(v):
+            found = None
+        elif found is None and c > max(v):
+            found = i
+            every.append(i)
+    return [i for i in every if i >= len(rows) - days]
+
+def sign_follow(x, rows):
+    """신호 다음 날 시가에 사고, 종가가 두 선 아래인 날의 다음 날 시가에 팔았다고 하고 적음"""
+    if x.get("sell") or not rows:
+        return x
+    x = dict(x)
+    after = [i for i, y in enumerate(rows) if y["date"] > x["sig"]]
+    if not x.get("buy"):
+        if not after:
+            return x
+        x["buy"] = rows[after[0]]["date"]
+    for y in rows:
+        if y["date"] == x["buy"]:
+            x["bp"] = y["open"]  # 나중에 주식이 나뉘어도 맞게 새로 읽음
+    lines, x["out"] = sign_lines(rows), ""
+    for i in after:
+        if rows[i]["date"] < x["buy"]:
+            continue
+        x.update(last=rows[i]["date"], lp=rows[i]["close"])
+        if lines[i] and rows[i]["close"] < min(lines[i]):
+            if i + 1 < len(rows):
+                x.update(sell=rows[i + 1]["date"], sp=rows[i + 1]["open"], out="")
+            else:
+                x["out"] = rows[i]["date"]
+            break
+    if lines[-1]:
+        x["stop"] = min(lines[-1])
+    return x
+
+def sign_gain(x):
+    """비용 0.25%를 뺀 수익률(%). 아직 사기 전이면 None"""
+    price = x.get("sp") or x.get("lp")
+    return (price / x["bp"] * 0.9975 - 1) * 100 if x.get("bp") and price else None
+
+def sign_load():
+    load_rows()
+    state, box = store_state(), sign_box()
+    if box["list"] is None and state["id"]:
+        files = _github("GET", f"/gists/{state['id']}")["files"]
+        try:
+            box["list"] = json.loads(_box().decrypt(files["signal.txt"]["content"].encode())) if "signal.txt" in files else []
+        except StoreError:
+            raise
+        except Exception:
+            raise StoreError("저장된 신호 기록을 열지 못했어요. 잠시 뒤 다시 해 주세요.")
+    return box["list"]
+
+def sign_work():
+    """순위와 차트를 받아 새 신호를 적고, 적어 둔 것의 결과를 이어서 적음"""
+    saved = sign_load()
+    if saved is None:
+        raise StoreError("내 주식에 종목을 하나라도 저장하면 기록을 시작해요.")
+    client, charts = get_kis_client(), {}
+    if not client.authenticate():
+        raise StoreError("한국투자증권 인증에 실패했어요.")
+    def chart(code):
+        if code not in charts:
+            for _ in range(3):
+                rows = client.get_daily_chart(code)
+                if rows:
+                    break
+                time.sleep(0.5)
+            charts[code] = closed_days(rows)
+            time.sleep(0.1)
+        return charts[code]
+    new = [sign_follow(x, chart(x["code"])) if not x.get("sell") else x for x in saved]
+    now = dt.now(KST)
+    resting = now.weekday() > 4 or not datetime.time(8, 50) <= now.time() < datetime.time(15, 40)
+    top = client.by_amount()[:30] if resting else []
+    if resting and not top:
+        raise StoreError("거래대금 순위를 받지 못했어요.")
+    market = chart("069500") if top else []
+    for i, x in enumerate(top):
+        rows, cap = chart(x["code"]), None
+        for at in sign_starts(rows):
+            sig = rows[at]["date"]
+            if any(not y.get("sell") or y["sig"] >= sig for y in new if y["code"] == x["code"]):
+                continue
+            m = eum_state([y for y in market if y["date"] <= sig])
+            if cap is None:
+                cap = (client.get_price(x["code"]) or {}).get("cap", 0)
+            new.append(sign_follow({"code": x["code"], "name": x["name"], "sig": sig, "rank": i + 1, "big": cap >= BIG,
+                                    "good": bool(m and m["above"] and m["spot"] in ("pull", "hold"))}, rows))
+    new = sorted(new, key=lambda y: y["sig"])[-600:]
+    if new != saved:
+        text = _box().encrypt(json.dumps(new, ensure_ascii=False).encode()).decode()
+        _github("PATCH", f"/gists/{store_state()['id']}", json={"files": {"signal.txt": {"content": text}}})
+    sign_box().update(list=new, time=f"{now:%m월 %d일 %H:%M}", err="")
+
+def keep_signs(force=False):
+    """장이 끝난 뒤와 다음 날, 앱을 열면 화면 뒤에서 한 번씩 적음"""
+    if not GIST_TOKEN:
+        return
+    box, now = sign_box(), dt.now(KST)
+    slot = f"{now:%Y%m%d}{'b' if now.time() >= datetime.time(15, 40) else 'a'}"
+    with box["lock"]:
+        if box["busy"] or (not force and (box["slot"] == slot or time.time() - box["tried"] < 300)):
+            return
+        box.update(busy=True, tried=time.time())
+    def work():
+        try:
+            sign_work()
+            box["slot"] = slot
+        except StoreError as e:
+            box["err"] = str(e)
+        except Exception:
+            box["err"] = "기록하다가 멈췄어요. 잠시 뒤 저절로 다시 해요."
+        finally:
+            box["busy"] = False
+    threading.Thread(target=work, daemon=True).start()
+
+@st.fragment(run_every=5)
+def sign_wait():
+    if not sign_box()["busy"]:
+        st.rerun()
+    st.info("신호를 적는 중이에요. 1분쯤 걸려요. 다른 화면을 보셔도 돼요.")
+
+def sign_view():
+    if st.session_state.get("my_ok") != login_box()["round"]:
+        st.info("내 주식에서 비밀번호를 넣으면 신호 기록이 나와요.")
+        return
+    if not GIST_TOKEN:
+        st.info("종목을 앱에 저장하도록 설정하면 쓸 수 있어요.")
+        return
+    keep_signs()
+    box = sign_box()
+    if box["busy"]:
+        sign_wait()
+    elif box["err"]:
+        st.warning(box["err"])
+    try:
+        items = sign_load() or []
+    except StoreError as e:
+        st.warning(str(e))
+        return
+    st.caption("강한 추세에서 새로 나온 신호를 저절로 적고, 규칙대로 사고팔았다면 어땠는지 보여줘요. **실제로 주문하지는 않아요.**" + (f" ({box['time']} 기준)" if box["time"] else ""))
+    if not items:
+        if not box["busy"]:
+            st.info("아직 적힌 신호가 없어요. 새 신호가 나오면 저절로 적혀요.")
+        return
+    items = [{**x, "gain": sign_gain(x)} for x in items]
+    kind = st.pills("모아 보기", ["규칙대로", "큰 회사", "이슈 종목", "모두"], default="규칙대로", key="sign_kind", label_visibility="collapsed") or "규칙대로"
+    fit = [x for x in items if {"규칙대로": x["big"] and x["good"], "큰 회사": x["big"], "이슈 종목": not x["big"], "모두": True}[kind]]
+    st.caption({"규칙대로": "큰 회사이고, 신호가 난 날 시장도 상승 추세였던 것만", "큰 회사": "시장이 나쁠 때 나온 신호까지 모두", "이슈 종목": "거래대금이 몰린 작은 회사", "모두": "적힌 신호 전부"}[kind])
+    done, live = [x for x in fit if x.get("sell")], [x for x in fit if not x.get("sell") and x["gain"] is not None]
+    wait = [x for x in fit if x["gain"] is None]
+    won = lambda v: f"{v * 1e4:+,.0f}원"  # 100만 원씩 샀을 때
+    mean = lambda v: sum(x["gain"] for x in v) / len(v) if v else 0
+    win = sum(x["gain"] > 0 for x in done)
+    cells = [("끝난 매매", f"{len(done)}번", None), ("이긴 비율", f"{win / len(done) * 100:.0f}% ({win}/{len(done)})" if done else "아직 없음", None),
+             ("끝난 것 한 번 평균", f"{mean(done):+.1f}%" if done else "아직 없음", mean(done)), ("보유 중", f"{len(live)}종목, 평균 {mean(live):+.1f}%" if live else "없음", mean(live)),
+             ("100만 원씩 샀다면 모두", won(sum(x["gain"] for x in done + live)), sum(x["gain"] for x in done + live))]
+    test_table(cells)
+    if len(done) < 20:
+        st.caption(f"끝난 매매가 {len(done)}번뿐이라 아직 판단하기 일러요. 20~30번은 쌓인 뒤에 보세요.")
+    day = lambda d: f"{int(d[4:6])}/{int(d[6:])}"
+    def cards(tag, title, part):
+        if part:
+            st.markdown(f"##### {title}: {len(part)}개")
+            result_cards(f"sign_{tag}", part, 60)
+    for x in fit:
+        x["pct"], x["price"] = x["gain"] or 0, x.get("sp") or x.get("lp") or 0
+        x["none"] = x["gain"] is None
+        x["sub"] = f"{day(x['sig'])} 신호" + (f" · {day(x['buy'])} {x['bp']:,.0f}원에 삼" if x.get("bp") else " · 다음 거래일 시가에 살 차례")
+        x["sub2"] = f"{day(x['sell'])} {x['sp']:,.0f}원에 팖" if x.get("sell") else f"🔴 {day(x['out'])} 두 선을 깸. 다음 거래일 시가에 팔 차례" if x.get("out") else f"손절선 {x['stop']:,.0f}원" if x.get("stop") else ""
+    cards("wait", "🆕 살 차례", wait)
+    cards("out", "🔴 팔 차례", [x for x in live if x.get("out")])
+    cards("live", "📈 보유 중", sorted([x for x in live if not x.get("out")], key=lambda x: -x["gain"]))
+    past = sorted(done, key=lambda x: x["sell"], reverse=True)
+    seen, once, more = set(), [], []  # 같은 종목이 여러 번이면 카드는 최근 것만, 나머지는 CSV에
+    for x in past:
+        (more if x["code"] in seen else once).append(x)
+        seen.add(x["code"])
+    cards("done", "끝난 매매", once)
+    if more:
+        st.caption(f"같은 종목의 예전 매매 {len(more)}번은 CSV에 있어요.")
+    st.caption("퍼센트는 산 값에서 지금까지(또는 판 값까지)의 수익률이고 비용 0.25%를 뺐어요. 5거래일 안에 한 번은 앱을 열어야 빠지는 신호가 없어요.")
+    if fit:
+        csv_button("신호기록", fit, [("name", "종목명"), ("code", "코드"), ("sig", "신호 난 날"), ("buy", "산 날"), ("bp", "산 값"), ("sell", "판 날"), ("sp", "판 값"), ("gain", "수익률(%)"), ("big", "큰 회사"), ("good", "시장 상승")])
+    if not box["busy"] and st.button("지금 새로 적기", key="sign_go"):
+        keep_signs(True)
+        st.rerun(scope="fragment")
+
 @st.fragment
 def eum_tab(us=False):
     me = "ueum" if us else "eum"
-    way = st.pills("찾는 방법", ["강한 추세", "전체 찾기"], default="강한 추세", key=f"{me}_way", label_visibility="collapsed") or "강한 추세"
+    way = st.pills("찾는 방법", ["강한 추세", "전체 찾기"] if us else ["강한 추세", "신호 기록", "전체 찾기"], default="강한 추세", key=f"{me}_way", label_visibility="collapsed") or "강한 추세"
     if way == "강한 추세":
         strong_view(us)
+        return
+    if way == "신호 기록":
+        sign_view()
         return
     with st.expander("지난 5년 검증 (이 방법이 통했는지)"):
         yang_test_many(us, True)
@@ -4202,6 +4418,7 @@ def my_stocks_tab():
         return
     way_button(True)
     edit_stocks()
+    keep_signs()
     if NOTE_URL:
         keep_note(NOTE_URL)
     if not NOTE_URL or note_box()["err"]:  # 저절로 보내므로 못 보낼 때만 복사 버튼을 보임
