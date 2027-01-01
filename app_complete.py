@@ -894,7 +894,11 @@ def save_rows(rows):
 
 def load_money():
     """계좌별 {계좌: [투자금액, 추가 투입금액, 0, 예수금 보정]}. load_rows가 함께 받아 둔 것"""
-    return {a: ((v if isinstance(v, list) else [v]) + [0, 0, 0, 0])[:4] for a, v in store_state()["money"].items() if a[0:1] != "@"}
+    out = {a: ((v if isinstance(v, list) else [v]) + [0, 0, 0, 0])[:4] for a, v in store_state()["money"].items() if a[0:1] != "@"}
+    for v in out.values():
+        if not v[0] + v[1] and v[3] > 0:  # 예수금만 적은 계좌: 그때의 총 매입 + 예수금을 투자금액으로
+            v[0], v[3] = v[3], 0
+    return out
 
 def made_accs(us):
     """만들어 둔 계좌들 (종목이 없어도 목록에 보임)"""
@@ -1771,8 +1775,9 @@ def kr_money(rows, mine, acc, no):
     have = [old[0], old[1], max(left or 0, 0)]
     with st.form(f"money_{no}_{acc}", border=False):
         typed = [st.text_input(t, f"{have[k]:,.0f}" if have[k] else "", placeholder=hint, key=f"won_{no}_{k}_{acc}")
-                 for k, (t, hint) in enumerate((("투자금액", "예: 30,000,000"), ("추가 투입금액", "예: 300만"), ("예수금 (자동)", "비워 두면 자동")))]
+                 for k, (t, hint) in enumerate((("투자금액 (자동)", f"자동: {sum(rows[i]['qty'] * rows[i]['avg'] for i in mine):,.0f}" if mine else "예: 30,000,000"), ("추가 투입금액", "예: 300만"), ("예수금 (자동)", "증권사 앱의 예수금")))]
         go = st.form_submit_button("저장하기", type="primary", use_container_width=True)
+    st.caption("**예수금만 적으면** 투자금액은 총 매입 + 예수금으로 저절로 들어가요. 투자금액을 지우고 저장하면 다시 계산해요. 새로 입금한 돈은 추가 투입금액에 적어 주세요.")
     st.caption("3000만, 1억 6천만처럼 적어도 돼요. 적힌 금액 뒤에 +200만이나 -50만을 붙이면 저절로 계산돼요. 예수금이 증권사 앱과 다르면 실제 금액을 적어 주세요. 그 뒤로는 저절로 맞춰져요.")
     if go:
         base, extra, cash = new = [read_won(t) for t in typed]
@@ -1782,7 +1787,7 @@ def kr_money(rows, mine, acc, no):
         auto = base + extra - sum(rows[i]["qty"] * rows[i]["avg"] for i in mine)
         if not typed[2].strip():
             fix = 0  # 지우면 다시 자동
-        elif cash != have[2] or (old[3] and not old[0] + old[1]):
+        elif cash != have[2] or not base + extra:
             fix = round(cash - auto)  # 실제 금액으로 맞춤
         else:
             fix = old[3]
@@ -3340,10 +3345,11 @@ def totals(rows):
             sum(r["qty"] * r["p"]["diff"] for r in ok))
 
 def principal(rows, money):
-    """(투자금액, 추가 투입금액, 예수금 합계, 투자금액을 안 적은 계좌 수)"""
-    accs = {r["acc"] for r in rows}
-    put, left = [money.get(a, [0, 0]) for a in accs], cash_left(rows, money)
-    return sum(v[0] for v in put), sum(v[1] for v in put), sum(max(left[a] or 0, 0) for a in accs), sum(not v[0] for v in put)
+    """(투자금액, 추가 투입금액, 예수금 합계, 총 매입을 투자금액으로 친 계좌 수). 아무것도 안 적은 계좌는 총 매입이 투자금액"""
+    accs, left = {r["acc"] for r in rows}, cash_left(rows, money)
+    auto = {a for a in accs if not sum(money.get(a, [0, 0])[:2])}
+    base = sum(round(sum(r["qty"] * r["avg"] for r in rows if r["acc"] == a)) if a in auto else money[a][0] for a in accs)
+    return base, sum(money[a][1] for a in accs - auto), sum(max(left[a] or 0, 0) for a in accs), len(auto)
 
 # 자산노트로 보내기: 합계 네 개만 오빠 구글 드라이브의 '자산노트 주식합계' 시트에 적음 (종목이나 계좌는 보내지 않음)
 NOTE_URL = str(st.secrets.get("NOTE_URL", "")).strip()
@@ -3462,11 +3468,11 @@ def show_live():
         prev = value - today
         base, extra, cash, empty = principal(rows, money)
         put = f"{base + extra:,.0f}" if base + extra else "미입력"
-        note = " · ".join(([f"추가 {extra:,.0f} 포함"] if extra else []) + ([f"{empty}개 계좌 미입력"] if empty and base + extra else []))
+        note = " · ".join(([f"추가 {extra:,.0f} 포함"] if extra else []) + (["총 매입으로 자동 계산" if empty == len({r["acc"] for r in rows}) else f"{empty}개 계좌는 총 매입으로 계산"] if empty else []))
         folded = st.session_state.get("sum_fold", False)
         left = {a: v for a, v in cash_left(rows, money).items() if a in {r["acc"] for r in rows}}
         known = any(v is not None for v in left.values())
-        hint = ("투자금액을 적으면 자동 계산" if not known else "투자금액보다 많이 샀어요. 실제 금액을 적어 주세요"
+        hint = ("적으면 투자금액에 더해져요" if not known else "투자금액보다 많이 샀어요. 실제 금액을 적어 주세요"
                 if any((v or 0) < 0 for v in left.values()) else "자동 계산")
         # 보정값 = 손절, 익절처럼 이미 확정된 손익. 투자금액을 적은 계좌만
         fixed = sum(money[a][3] for a in left if a in money and money[a][0] + money[a][1])
