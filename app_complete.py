@@ -897,7 +897,7 @@ def save_rows(rows, money=None):
         state.update(id=gid, rows=rows, time=time.time(), **({} if money is None else {"money": money}))
 
 def load_money():
-    """계좌별 {계좌: [투자금액, 추가 투입금액, 0, 예수금 보정]}. load_rows가 함께 받아 둔 것"""
+    """계좌별 {계좌: [투자금액, 추가 투입금액, 인출한 돈, 예수금 보정]}. load_rows가 함께 받아 둔 것"""
     out = {a: ((v if isinstance(v, list) else [v]) + [0, 0, 0, 0])[:4] for a, v in store_state()["money"].items() if a[0:1] != "@"}
     for v in out.values():
         if not v[0] + v[1] and v[3] > 0:  # 예수금만 적은 계좌: 그때의 총 매입 + 예수금을 투자금액으로
@@ -942,13 +942,13 @@ def rename_acc(old, new):
         st.session_state["us_acc"] = new
 
 def cash_left(rows, money):
-    """계좌별 예수금 = 투자금액 + 추가 투입금액 - 총 매입 + 보정. 투자금액을 모르면 None.
+    """계좌별 예수금 = 투자금액 + 추가 투입금액 - 인출한 돈 - 총 매입 + 보정. 투자금액을 모르면 None.
     보정: 실제 예수금을 적어 준 때의 차이(판 손익, 배당금, 수수료). 그 뒤로도 계속 저절로 계산됨"""
     out = {}
     for a in {r["acc"] for r in rows} | set(money):
-        base, extra, _, fix = money.get(a, [0, 0, 0, 0])
+        base, extra, took, fix = money.get(a, [0, 0, 0, 0])
         cost = sum(r["qty"] * r["avg"] for r in rows if r["acc"] == a)
-        out[a] = round(base + extra - cost + fix) if base + extra or fix else None
+        out[a] = round(base + extra - took - cost + fix) if base + extra or fix else None
     return out
 
 def save_money(money, extra=None):
@@ -1661,12 +1661,12 @@ def desk_view(us, first, tab):
         got = st.pills("계좌", names, default=split_acc(first)[1], format_func=acc_label, key=f"desk_acc_{no}", label_visibility="collapsed")
         acc = accs[names.index(got)] if got in names else first
     mine = [i for i, x in enumerate(items) if flat(x["acc"]) == flat(acc)]
-    menu = ["종목 추가"] + (["고치기"] if mine else []) + (["팔기"] if mine and not us else []) + ((["모으기", "배당"] if mine else []) if us else ["투자금액"])
+    menu = ["종목 추가"] + (["고치기"] if mine else []) + (["팔기"] if mine and not us else []) + ((["모으기", "배당"] if mine else []) if us else ["투자금액", "입금 · 인출"])
     what = st.pills("할 일", menu, default=tab if tab in menu else menu[0], key=f"desk_tab_{no}_{len(menu)}", label_visibility="collapsed") or menu[0]
     if us:
         {"종목 추가": us_add, "고치기": us_edit, "모으기": plan_form, "배당": us_div}[what](items, mine, acc, no)
     else:
-        {"종목 추가": kr_add, "고치기": kr_edit, "팔기": kr_sell, "투자금액": kr_money}[what](items, mine, acc, no)
+        {"종목 추가": kr_add, "고치기": kr_edit, "팔기": kr_sell, "투자금액": kr_money, "입금 · 인출": kr_move}[what](items, mine, acc, no)
     said = st.session_state.pop("desk_said", None)
     if said:
         st.success(said)
@@ -1788,8 +1788,8 @@ def kr_sell(rows, mine, acc, no):
         gain = round(got - paid - qty * x["avg"])
         old = money.get(acc, [0, 0, 0, 0])
         if not old[0] + old[1]:  # 금액을 안 적은 계좌: 팔기 전 총 매입이 투자금액
-            old = [round(sum(rows[k]["qty"] * rows[k]["avg"] for k in mine)), 0, 0, 0]
-        money[acc] = [old[0], old[1], 0, old[3] + gain]
+            old = [round(sum(rows[k]["qty"] * rows[k]["avg"] for k in mine)), 0, old[2], 0]
+        money[acc] = [old[0], old[1], old[2], old[3] + gain]
         left = x["qty"] - qty
         new = rows[:i] + ([{**x, "qty": left}] if left > 0 else []) + rows[i + 1:]
         store(new, f"{x['name']} {qty:,}주를 팔았어요. 들어온 돈 {got - paid:,.0f}원 (세금 · 수수료 {paid:,.0f}원 뺌), 손익 {gain:+,.0f}원이에요. "
@@ -1816,38 +1816,66 @@ def kr_edit(rows, mine, acc, no):
             rows[i] = {**x, "qty": qty, "avg": avg, "acc": to}
             store(rows, f"{x['name']}을(를) 고쳤어요.")
 
+def keep_money(money, said):
+    """계좌 금액을 저장하고 화면을 새로 그림"""
+    try:
+        save_money(money)
+    except StoreError as e:
+        st.error(str(e))
+    else:
+        st.session_state.update(undo=None, said=said, form_no=st.session_state.get("form_no", 0) + 1)
+        st.rerun()
+
 def kr_money(rows, mine, acc, no):
     money, left = load_money(), cash_left(rows, load_money()).get(acc)
-    old = money.get(acc, [0, 0, 0, 0])
-    have = [old[0], old[1], max(left or 0, 0)]
+    old, cost = money.get(acc, [0, 0, 0, 0]), sum(rows[i]["qty"] * rows[i]["avg"] for i in mine)
+    have = [old[0], old[1], old[2], max(left or 0, 0)]
     with st.form(f"money_{no}_{acc}", border=False):
-        typed = [st.text_input(t, f"{have[k]:,.0f}" if have[k] else "", placeholder=hint, key=f"won_{no}_{k}_{acc}")
-                 for k, (t, hint) in enumerate((("투자금액 (자동)", f"자동: {sum(rows[i]['qty'] * rows[i]['avg'] for i in mine):,.0f}" if mine else "예: 30,000,000"), ("추가 투입금액", "예: 300만"), ("예수금 (자동)", "증권사 앱의 예수금")))]
+        typed = [st.text_input(t, f"{have[k]:,.0f}" if have[k] or (k == 3 and left is not None) else "", placeholder=hint, key=f"won_{no}_{k}_{acc}")
+                 for k, (t, hint) in enumerate((("투자금액 (원금)", f"자동: {cost:,.0f}" if mine else "예: 2000만"), ("추가 투입금액", "예: 300만"),
+                                                ("인출한 돈", "예: 500만"), ("지금 예수금", "증권사 앱의 예수금")))]
         go = st.form_submit_button("저장하기", type="primary", use_container_width=True)
-    st.caption("**예수금만 적으면** 투자금액은 총 매입 + 예수금으로 저절로 들어가요. 투자금액을 지우고 저장하면 다시 계산해요. 새로 입금한 돈은 추가 투입금액에 적어 주세요.")
-    st.caption("3000만, 1억 6천만처럼 적어도 돼요. 적힌 금액 뒤에 +200만이나 -50만을 붙이면 저절로 계산돼요. 예수금이 증권사 앱과 다르면 실제 금액을 적어 주세요. 그 뒤로는 저절로 맞춰져요.")
+    st.caption("**원금과 지금 예수금**을 적으면 팔아서 생긴 손익은 저절로 계산돼요. 예수금이 없으면 0을 적어 주세요. 원금을 모르면 비워 두세요. 총 매입 + 예수금으로 넣어 드려요.")
+    st.caption("3000만, 1억 6천만처럼 적어도 돼요. 앞으로 넣거나 빼는 돈은 위의 **입금 · 인출**이 편해요.")
     if go:
-        base, extra, cash = new = [read_won(t) for t in typed]
+        base, extra, took, cash = new = [read_won(t) for t in typed]
         if None in new:
             st.error("금액을 읽지 못했어요. 숫자나 3000만처럼 적어 주세요.")
             return
-        auto = base + extra - sum(rows[i]["qty"] * rows[i]["avg"] for i in mine)
-        if not typed[2].strip():
+        if not typed[3].strip():
             fix = 0  # 지우면 다시 자동
-        elif cash != have[2] or not base + extra:
-            fix = round(cash - auto)  # 실제 금액으로 맞춤
+        elif left is not None and cash == have[3] and base == old[0] and base + extra:
+            fix = old[3]  # 추가 투입금액이나 인출한 돈만 바꿈: 예수금이 따라 움직임
         else:
-            fix = old[3]
+            fix = round(cash + cost + took - base - extra)  # 적은 원금과 예수금에 맞춤
         keep = {a: v for a, v in money.items() if a != acc}
-        if base or extra or fix:
-            keep[acc] = [base, extra, 0, fix]
-        try:
-            save_money(keep)
-        except StoreError as e:
-            st.error(str(e))
+        if base or extra or took or fix:
+            keep[acc] = [base, extra, took, fix]
+        keep_money(keep, f"{acc}의 금액을 저장했어요.")
+
+def kr_move(rows, mine, acc, no):
+    """증권 계좌에 돈을 넣거나 뺀 것. 누를 때마다 더해짐"""
+    money, left = load_money(), cash_left(rows, load_money()).get(acc)
+    if left is None:
+        st.info("먼저 위의 **투자금액**에서 지금 예수금을 적어 주세요. 그래야 넣고 뺀 돈을 계산할 수 있어요.")
+        return
+    old = money[acc]
+    st.markdown(f"지금 예수금 **{left:,.0f}원**" + (f" · 지금까지 인출 {old[2]:,.0f}원" if old[2] else ""))
+    with st.form(f"move_money_{no}_{acc}", border=False):
+        typed = st.text_input("금액", placeholder="예: 300만", key=f"move_won_{no}_{acc}")
+        c1, c2 = st.columns(2)
+        put = c1.form_submit_button("입금했어요", use_container_width=True)
+        take = c2.form_submit_button("인출했어요", use_container_width=True)
+    st.caption("입금은 투자금액에 더해지고, 인출은 손실로 치지 않고 따로 세요.")
+    if put or take:
+        won = read_won(typed)
+        if not won:
+            st.error("금액을 숫자나 300만처럼 적어 주세요.")
+        elif take and won > left:
+            st.error(f"예수금 {left:,.0f}원보다 많아요. 예수금이 증권사 앱과 다르면 투자금액에서 먼저 고쳐 주세요.")
         else:
-            st.session_state.update(undo=None, said=f"{acc}의 금액을 저장했어요.", form_no=st.session_state.get("form_no", 0) + 1)
-            st.rerun()
+            money[acc] = [old[0], old[1] + (won if put else 0), old[2] + (won if take else 0), old[3]]
+            keep_money(money, f"{acc}에 {won:,.0f}원을 입금했어요." if put else f"{acc}에서 {won:,.0f}원을 인출했어요.")
 
 def bulk_box():
     """자산노트에서 복사한 목록으로 통째로 바꾸기. 거의 쓰지 않아서 맨 아래에 둠"""
@@ -3530,6 +3558,8 @@ def show_live():
         fixed = sum(money[a][3] for a in left if a in money and money[a][0] + money[a][1])
         if fixed and hint == "자동 계산":
             hint = f"확정손익 {fixed:+,.0f} 반영"
+        took = sum(money[a][2] for a in left if a in money)
+        real = value + cash + took - base - extra  # 판 손익까지 모두: 지금 가진 것 + 인출한 돈 - 넣은 돈
         def cell(label, value, sub="", v=0, big=False):  # big: 이름을 총 손익처럼 굵게
             return (f"<div style='flex:1 1 0;min-width:0;padding:9px 12px'><div style='display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:0 8px'>"
                     f"<span style='white-space:nowrap;{'font-size:17px;font-weight:700' if big else 'font-size:15px;opacity:.75'}'>{label}</span>"
@@ -3540,7 +3570,9 @@ def show_live():
         table = "" if folded else (
             pair(cell("투자금액", put, note, big=True), cell("총 매입", f"{cost:,.0f}"))
             + pair(cell("추정자산", f"{value + cash:,.0f}", "총 평가 + 예수금", big=True), cell("총 평가", f"{value:,.0f}", f"{len({r['code'] for r in ok}) if merged else len(ok)}종목"))
-            + pair(cell("오늘의 변동", f"{today:+,.0f}", f"{today / prev * 100:+.2f}%" if prev else "", today), cell("예수금", f"{cash:,.0f}" if known else "미입력", hint)))
+            + pair(cell("오늘의 변동", f"{today:+,.0f}", f"{today / prev * 100:+.2f}%" if prev else "", today), cell("예수금", f"{cash:,.0f}" if known else "미입력", hint))
+            + (pair(cell("원금 대비", f"{real:+,.0f}", (f"{real / (base + extra) * 100:+.2f}% · " if base + extra else "") + "판 손익 포함", real, big=True),
+                    cell("인출", f"{took:,.0f}" if took else "없음", "손실로 치지 않아요" if took else "")) if known else ""))
         with keyed("card_sum"):
             st.markdown("<div style='border:1px solid #94a3b855;border-radius:12px;overflow:hidden'>"
                         "<div style='display:grid;grid-template-columns:1fr auto 1fr;align-items:baseline;gap:8px;padding:12px'><b style='font-size:17px;white-space:nowrap'>총 손익</b>"
@@ -3573,6 +3605,10 @@ def show_live():
             line = "<div style='flex-basis:100%;display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 10px;font-size:13px;opacity:.8'><span>{}</span><span>{}</span></div>"
             more = (line.format((f"투자금액 {base + extra:,.0f}원" if base + extra else "투자금액 미입력") + f" · 총 매입 {c:,.0f}원", "")
                     + line.format(f"예수금 {cash:,.0f}원", f"추정자산 {v + cash:,.0f}원")) if len(groups) > 1 else ""
+            took = sum(money[a][2] for a in {r["acc"] for r in groups[last]} if a in money)
+            real = v + cash + took - base - extra
+            if more and (took or round(real - gain)):  # 판 손익이나 인출한 돈이 있을 때만
+                more += line.format(f"원금 대비 <b style='color:{color(real)}'>{real:+,.0f}원</b>", f"인출 {took:,.0f}원" if took else "")
             # 묶음이 하나면 위 합계와 같은 숫자라 이름만
             sums = (f"<span style='font-size:15px;margin-left:auto'>{v:,.0f}원 <b style='color:{color(gain)}'>{gain:+,.0f}원"
                     + (f" ({gain / c * 100:+.1f}%)" if c else "") + "</b></span>") if len(groups) > 1 else ""
