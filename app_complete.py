@@ -762,7 +762,7 @@ def find_code(name):
 BROKERS = ["키움증권", "DB증권", "한국투자증권", "미래에셋증권", "삼성증권", "NH투자증권", "KB증권", "신한투자증권", "하나증권",
            "대신증권", "메리츠증권", "토스증권", "카카오페이증권", "유안타증권", "한화투자증권", "교보증권", "신영증권", "LS증권",
            "iM증권", "SK증권", "현대차증권", "유진투자증권", "다올투자증권", "IBK투자증권", "BNK투자증권", "우리투자증권"]
-ACCOUNTS = ["일반", "중개형 ISA", "연금저축", "IRP", "1계좌", "2계좌", "3계좌", "4계좌", "5계좌"]
+ACCOUNTS = ["일반", "중개형 ISA", "연금저축", "IRP"]
 
 def split_acc(acc):
     """(증권사, 계좌)"""
@@ -902,6 +902,36 @@ def made_accs(us):
 
 def save_made(us, accs):
     save_money(load_money(), {"@us" if us else "@kr": sorted(set(accs))})
+
+def clean_name(broker, name):
+    """직접 적은 계좌 이름을 다듬음. 쉼표는 목록을 나누는 글자라 뺌"""
+    name = " ".join(re.sub(r"[,\r\n]", " ", str(name or "")).split())
+    if broker and name.startswith(broker):
+        name = name[len(broker):].strip()
+    return split_acc(f"{broker} {name}")[1] if name else ""
+
+def own_acc(items, broker):
+    """그 증권사에서 이미 쓰는 계좌. 없으면 일반"""
+    return next((a for a in [x["acc"] for x in items] + made_accs(True) if split_acc(a)[0] == broker), join_acc(broker, "일반"))
+
+def rename_acc(old, new):
+    """계좌 이름을 바꿈. 국내와 미국 종목, 투자금액, 만든 계좌를 한 번에 저장"""
+    if not store_state()["id"]:
+        save_rows(load_rows()[0])
+    rows, items, state = load_rows()[0], load_us(), store_state()
+    same = lambda a: flat(a) == flat(old)
+    swap = lambda xs: [{**x, "acc": new} if same(x["acc"]) else x for x in xs]
+    with state["lock"]:
+        rows, items = swap([{k: x[k] for k in ("name", "code", "qty", "avg", "acc")} for x in rows]), swap(items)
+        money = {k if k[0:1] == "@" or not same(k) else new: sorted({new if same(a) else a for a in v}) if k in ("@us", "@kr") else v
+                 for k, v in state["money"].items()}
+        lock = lambda x: {"content": _box().encrypt(json.dumps(x, ensure_ascii=False).encode()).decode()}
+        _github("PATCH", f"/gists/{state['id']}", json={"files": {"stocks.txt": lock(rows), "money.txt": lock(money), "usa.txt": lock(items)}})
+        state.update(rows=rows, money=money, usa=items)
+    for k in ("undo", "us_undo"):  # 옛 이름으로 되돌아가지 않게
+        st.session_state[k] = None
+    if same(st.session_state.get("us_acc") or ""):
+        st.session_state["us_acc"] = new
 
 def cash_left(rows, money):
     """계좌별 예수금 = 투자금액 + 추가 투입금액 - 총 매입 + 보정. 투자금액을 모르면 None.
@@ -1565,16 +1595,17 @@ def edit_stocks():
 
 def broker_form(us, rows):
     """증권사만 고르면 계좌가 생기고 바로 그 계좌 창이 열림"""
+    broker = st.selectbox("증권사", BROKERS, index=None, placeholder="증권사를 골라요", key=f"new_broker_{us}_{st.session_state.get('desk_no', 0)}")
     c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
-    broker = c1.selectbox("증권사", BROKERS, index=None, placeholder="증권사를 골라요", key=f"new_broker_{us}_{st.session_state.get('desk_no', 0)}")
+    name = clean_name(broker, c1.text_input("계좌 이름 (마음대로, 안 적어도 돼요)", placeholder="예: 단타용, 배당 모으기", max_chars=15, key=f"new_name_{us}_{st.session_state.get('desk_no', 0)}"))
     if c2.button("만들기", key=f"new_broker_go_{us}", type="primary", use_container_width=True):
         if not broker:
             st.error("증권사를 골라 주세요.")
             return
         have = [x["acc"] for x in rows] + made_accs(us)
-        acc = next((a for a in have if split_acc(a)[0] == broker), None)
+        acc = next((a for a in have if split_acc(a)[0] == broker and (not name or flat(a) == flat(join_acc(broker, name)))), None)
         if not acc:
-            acc = join_acc(broker, "일반")
+            acc = join_acc(broker, name or "일반")
             try:
                 save_made(us, made_accs(us) + [acc])
             except StoreError as e:
@@ -1626,18 +1657,41 @@ def desk_view(us, first, tab):
         {"종목 추가": us_add, "고치기": us_edit, "모으기": plan_form, "배당": us_div}[what](items, mine, acc, no)
     else:
         {"종목 추가": kr_add, "고치기": kr_edit, "투자금액": kr_money}[what](items, mine, acc, no)
+    said = st.session_state.pop("desk_said", None)
+    if said:
+        st.success(said)
+    with st.expander("계좌 이름 바꾸기"):
+        now = split_acc(acc)[1]
+        with st.form(f"name_{no}_{acc}", border=False):
+            typed = st.text_input("계좌 이름", acc_label(now) if now else "", max_chars=15, placeholder="예: 단타용, 배당 모으기", key=f"name_in_{no}_{acc}")
+            go = st.form_submit_button("이 이름으로 바꾸기", type="primary", use_container_width=True)
+        st.caption("종목과 금액은 그대로 있고 이름만 바뀌어요. 국내와 미국에 같은 이름의 계좌가 있으면 함께 바뀌어요.")
+        if go:
+            name = clean_name(broker, typed)
+            new = join_acc(broker, name)
+            try:
+                every = [x["acc"] for x in rows + load_us()] + made_accs(False) + made_accs(True) + list(load_money())
+                if not name:
+                    st.error("계좌 이름을 적어 주세요.")
+                elif new == acc:
+                    st.info("지금 이름과 같아요.")
+                elif flat(new) != flat(acc) and flat(new) in {flat(a) for a in every}:
+                    st.error(f"{broker}에 이미 같은 이름의 계좌가 있어요. 다른 이름을 적어 주세요.")
+                else:
+                    rename_acc(acc, new)
+                    st.session_state["desk_said"] = f"계좌 이름을 '{acc_label(name)}'(으)로 바꿨어요."
+                    open_desk(us, new)
+            except StoreError as e:
+                st.error(str(e))
     with st.expander("계좌 더 만들기 · 지우기"):
         c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
-        try:
-            name = c1.selectbox(f"{broker}의 다른 계좌", [n for n in ACCOUNTS if n not in names], index=None, placeholder="고르거나 이름을 적어요", accept_new_options=True, key=f"desk_new_{no}")
-        except TypeError:  # 옛날 Streamlit
-            name = c1.selectbox(f"{broker}의 다른 계좌", [n for n in ACCOUNTS if n not in names], index=None, key=f"desk_new_{no}")
+        name = clean_name(broker, c1.text_input("새 계좌 이름", max_chars=15, placeholder="예: 단타용, 연금저축", key=f"desk_new_{no}"))
         make = c2.button("만들기", key=f"desk_make_{no}", use_container_width=True)
         drop = not mine and st.button(f"{acc_label(split_acc(acc)[1])} 지우기", key=f"desk_drop_{no}", use_container_width=True)
         if mine:
             st.caption("종목이 있는 계좌는 '고치기'에서 종목을 모두 지운 뒤에 지울 수 있어요.")
         if make and not name:
-            st.error("계좌를 고르거나 이름을 적어 주세요.")
+            st.error("계좌 이름을 적어 주세요.")
         elif make or drop:
             new = join_acc(broker, name) if make else acc
             try:
@@ -3273,11 +3327,12 @@ def pick_acc(rows, acc=""):
     broker, name = split_acc(acc)
     used = [split_acc(a) for a in [x["acc"] for x in rows if x["acc"]] + made_accs(False) + made_accs(True)]
     mine = list(dict.fromkeys(b for b, _ in used if b))  # 쓰고 있는 증권사를 맨 위에
-    names = ACCOUNTS + sorted({acc_label(n) for _, n in used if n} - set(ACCOUNTS))
+    own = list(dict.fromkeys(acc_label(n) for _, n in used if n))  # 직접 정한 이름을 맨 위에
+    names = own + [n for n in ACCOUNTS if n not in own]
     c1, c2 = st.columns(2)
     broker = choose(c1, "증권사", mine + [b for b in BROKERS if b not in mine], broker, "증권사를 골라요")
-    name = choose(c2, "계좌", names, acc_label(name) if name else "" if acc else "일반", "계좌를 골라요")
-    return broker, name
+    name = choose(c2, "계좌 (이름을 적어도 돼요)", names, acc_label(name) if name else "" if acc else "일반", "고르거나 이름을 적어요")
+    return broker, clean_name(broker, name)
 
 def totals(rows):
     ok = [r for r in rows if r["p"]]
@@ -4091,7 +4146,7 @@ def paste_records(items, text):
                 continue
             x = mine(sym)
             if not x:
-                x = {"sym": sym, "exch": codes[sym][0], "name": nice.get(sym) or codes[sym][1], "acc": join_acc(broker, "일반"), "amount": 0.0, "kind": "krw", "on": False,
+                x = {"sym": sym, "exch": codes[sym][0], "name": nice.get(sym) or codes[sym][1], "acc": own_acc(items, broker), "amount": 0.0, "kind": "krw", "on": False,
                      "dfrom": early, "dbase": 0.0, "divs": {}}
                 items.append(x)
             # back: 배당 시작일을 이미 정함, fresh: 모으기를 켤 때 기준일 다음 날부터 더함
@@ -4336,7 +4391,7 @@ def paste_box():
                 else:
                     gone = f" 못 넣은 종목: {', '.join(lost)}." if lost else ""
                     if kinds:
-                        st.session_state.update(desk={"us": True, "acc": join_acc(split_acc(text.strip().splitlines()[0])[0], "일반"), "tab": "모으기"}, desk_no=st.session_state.get("desk_no", 0) + 1)
+                        st.session_state.update(desk={"us": True, "acc": own_acc(items, split_acc(text.strip().splitlines()[0])[0]), "tab": "모으기"}, desk_no=st.session_state.get("desk_no", 0) + 1)
                     if kinds or count:
                         store_us(items, (f"{kinds}종목을 등록했어요. " if kinds else "") + (f"실제 배당 {count}건, 세후 ${total:,.2f}를 넣었어요." if count else "")
                                  + gone + (" 열린 창에서 모으는 금액을 골라 주세요." if kinds else ""))
