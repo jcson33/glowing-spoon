@@ -189,13 +189,17 @@ class KISClient:
             "tr_id": tr_id,
             "custtype": "P",
         }
-        for _ in range(3):
+        for _ in range(4):
+            self.pace()
             try:
                 res = requests.get(self.cfg["BASE_URL"] + path, headers=headers, params=params, timeout=10)
                 data = res.json()
             except (requests.RequestException, ValueError):
                 self.last_error = "한국투자증권 서버에 연결하지 못했어요."
                 time.sleep(0.5)
+                continue
+            if self.busy(data):
+                self.last_error = str(data.get("msg1") or "").strip()
                 continue
             if data.get("rt_cd") == "0":
                 rows = []
@@ -206,7 +210,6 @@ class KISClient:
                         price, vol = num(x.get("stck_prpr")), num(x.get("acml_vol"))
                         rows.append({"code": code, "name": name, "price": price, "pct": num(x.get("prdy_ctrt")), "vol": vol,
                                      "amount": num(x.get("acml_tr_pbmn")) or price * vol, "exact": bool(x.get("acml_tr_pbmn"))})
-                time.sleep(0.08)
                 return rows, len(data.get("output") or [])
             self.last_error = str(data.get("msg1") or "조회에 실패했어요.").strip()
             if data.get("msg_cd") in ("EGW00121", "EGW00123"):
@@ -263,11 +266,14 @@ class KISClient:
     def _overseas(self, path, tr_id, params):
         headers = {"content-type": "application/json; charset=utf-8", "authorization": f"Bearer {self.token}",
                    "appkey": self.cfg["APP_KEY"], "appsecret": self.cfg["APP_SECRET"], "tr_id": tr_id, "custtype": "P"}
-        for _ in range(3):
+        for _ in range(4):
+            self.pace()
             try:
                 data = requests.get(self.cfg["BASE_URL"] + path, headers=headers, params=params, timeout=8).json()
             except (requests.RequestException, ValueError):
                 time.sleep(0.3)
+                continue
+            if self.busy(data):
                 continue
             if data.get("rt_cd") == "0":
                 return data
@@ -429,11 +435,21 @@ class KISClient:
         return {d: v for d, v in out.items() if 500 < v < 5000}
 
     def pace(self, gap=0.07):
-        """여러 화면이 함께 물어봐도 시세 조회 사이를 조금씩 띄움"""
+        """여러 화면이 함께 물어봐도 시세 조회 사이를 조금씩 띄움. 너무 잦다는 답을 받으면 10분 동안 더 띄움"""
+        if time.time() < self.box.get("slow", 0):
+            gap = max(gap, 0.36)
         with self.lock:
             at = max(time.time(), self.box.get("next", 0))
             self.box["next"] = at + gap
         time.sleep(max(0, at - time.time()))
+
+    def busy(self, data):
+        """증권사가 1초에 너무 많이 물어봤다고 답했으면 조금 쉼"""
+        if data.get("msg_cd") != "EGW00201":
+            return False
+        self.box["slow"] = time.time() + 600
+        time.sleep(0.5)
+        return True
 
     def get_price(self, code):
         """현재가 한 종목. 통합 시세(UN)를 먼저 보고, 안 되면 한국거래소(J) 시세"""
@@ -454,8 +470,7 @@ class KISClient:
                 r = requests.get(url, headers=headers, timeout=5, params={
                     "FID_COND_MRKT_DIV_CODE": market, "FID_INPUT_ISCD": code})
                 data = r.json()
-                if data.get("msg_cd") == "EGW00201":  # 1초에 너무 많이 물어봄: 쉬었다가 다시
-                    time.sleep(0.5)
+                if self.busy(data):
                     continue
                 if data.get("msg_cd") in ("EGW00121", "EGW00123"):  # 토큰 만료
                     self.token = None
@@ -483,6 +498,8 @@ class KISClient:
                                     params={"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": code}).json()
             except (requests.RequestException, ValueError):
                 time.sleep(0.3)
+                continue
+            if self.busy(data):
                 continue
             if data.get("rt_cd") == "0":
                 rows = []
@@ -553,27 +570,35 @@ class KISClient:
                 "FID_ORG_ADJ_PRC": "0",
             }
             
-            r = requests.get(url, headers=headers, params=params, timeout=10)
-            if r.status_code == 200:
-                data = r.json()
-                if data.get("rt_cd") == "0":
-                    rows = data.get("output2", [])
-                    parsed = []
-                    for row in rows:
-                        try:
-                            parsed.append({
-                                "date": row.get("stck_bsop_date"),
-                                "open": float(row.get("stck_oprc", 0)),
-                                "close": float(row.get("stck_clpr", 0)),
-                                "high": float(row.get("stck_hgpr", 0)),
-                                "low": float(row.get("stck_lwpr", 0)),
-                                "vol": float(row.get("acml_vol", 0)),
-                            })
-                        except:
-                            pass
-                    parsed = [p for p in parsed if p["close"] > 0]
-                    parsed.sort(key=lambda x: x["date"])
-                    return parsed
+            for n in range(5):
+                self.pace()
+                try:
+                    data = requests.get(url, headers=headers, params=params, timeout=10).json()
+                except (requests.RequestException, ValueError):
+                    time.sleep(0.4)
+                    continue
+                if self.busy(data):
+                    continue
+                if data.get("msg_cd") in ("EGW00121", "EGW00123"):  # 토큰 만료
+                    self.token = None
+                    return None
+                if data.get("rt_cd") != "0":
+                    time.sleep(0.3)
+                    continue
+                parsed = []
+                for row in data.get("output2") or []:
+                    try:
+                        parsed.append({
+                            "date": row.get("stck_bsop_date"),
+                            "open": float(row.get("stck_oprc", 0)),
+                            "close": float(row.get("stck_clpr", 0)),
+                            "high": float(row.get("stck_hgpr", 0)),
+                            "low": float(row.get("stck_lwpr", 0)),
+                            "vol": float(row.get("acml_vol", 0)),
+                        })
+                    except:
+                        pass
+                return sorted((p for p in parsed if p["close"] > 0), key=lambda x: x["date"])
         except:
             pass
         return None
@@ -1507,7 +1532,7 @@ def broker_form(us, rows):
                 st.error(str(e))
                 return
         open_desk(us, acc)
-    st.caption("만든 뒤에는 아래 목록에서 **증권사 이름을 누르면** 종목을 추가하고 고칠 수 있어요.")
+    st.caption("만든 뒤에는 아래 목록에서 **증권사 이름을 누르면** 종목을 추가하고 고칠 수 있어요. 캡처로 넣으실 때는 여기서 만들지 말고 오른쪽 위의 **캡처로 한 번에 등록**을 누르세요.")
 
 def open_desk(us, acc, tab=None):
     """계좌 창을 엶. 화면이 저절로 새로 고쳐져도 닫히지 않게 맨 바깥에서 그림"""
@@ -1747,12 +1772,12 @@ def box(label, value, sub="", v=0):
             f"<div style='font-size:13px;color:{color(v)}'>{sub}</div></div>")
 
 @st.cache_data(ttl=60, show_spinner="차트를 불러오는 중...")
-def chart_data(code):
+def chart_kept(code):
     """일봉과 지표. 1분에 한 번만 다시 받음"""
     client = get_kis_client()
     rows = (client.get_us_chart if ":" in code else client.get_daily_chart)(code) if client.authenticate() else None
     if not rows or len(rows) < 2:
-        return None, None
+        raise LookupError(code)  # 못 받은 것은 기억하지 않고 다음에 다시 받음
     df = pd.DataFrame(rows)
     close = df["close"].to_numpy()
     df["open"] = df["open"].where(df["open"] > 0, df["close"])
@@ -1762,6 +1787,12 @@ def chart_data(code):
     df["day"] = df["date"].str[4:6] + "/" + df["date"].str[6:8]
     df["up"] = df["close"] >= df["open"]
     return df.reset_index(drop=True), check_bb3_macd(rows)
+
+def chart_data(code):
+    try:
+        return chart_kept(code)
+    except LookupError:
+        return None, None
 
 def yang_state(rows):
     """양선(26일 최고·최저의 가운데)과 음선(52일 가운데를 25일 앞으로)의 지금 상태. 자료가 모자라면 None"""
@@ -2036,6 +2067,8 @@ def fetch_past(client, code):
     """약 5년 치 일봉을 받아 past_box에 넣고 글로 돌려줌. 못 받으면 빈 글"""
     box = past_box()
     def one(k):
+        if time.time() < client.box.get("slow", 0):
+            time.sleep(1.5)  # 서버가 바쁠 때는 지금 보는 차트가 먼저 나오게 천천히 받음
         until = datetime.datetime.now() - datetime.timedelta(days=100 + 135 * k)
         for _ in range(3):
             rows = (client.get_us_chart if ":" in code else client.get_daily_chart)(code, until=until)
@@ -2158,7 +2191,8 @@ def chart_feed(code, key):
 def draw_chart(row, where="my", token=""):
     df, sig = chart_data(row["code"])
     if df is None:
-        st.info("차트를 불러오지 못했어요. 잠시 뒤 종목을 다시 눌러 주세요.")
+        st.info("차트를 불러오지 못했어요. 증권사 서버가 잠깐 바쁜 것 같아요.")
+        st.button("다시 불러오기", key=f"chart_again_{where}_{row['code']}", type="primary")  # 누르면 화면을 새로 그리면서 다시 받음
         if token:  # 돌려보기 중이면 이 종목은 건너뜀
             with keyed("face_js_skip"):
                 frame("<script>try{const h=JSON.parse(sessionStorage.getItem('solo')||'[]');if(h[0]==='" + token + "'&&h[4])setTimeout(()=>{const b=parent.document.querySelector('[class*=\"st-key-solo_next\"] button');b&&b.click()},h[4]*1000)}catch(x){}</script>", 1)
@@ -2646,12 +2680,36 @@ BIG = 4.5e12  # 시가총액 100위쯤 (2026년 말 4.7조 원)
 def eum_box():
     return {"state": {}, "scan": {}}
 
+@st.cache_resource
+def share_box():
+    return {"charts": {}, "top": [], "top_time": 0.0, "lock": threading.Lock()}
+
+def share_chart(client, code):
+    """일봉. 10분 안에 받은 것이 있으면 같이 씀 (강한 추세와 신호 기록이 같은 것을 두 번 받지 않게)"""
+    box = share_box()["charts"]
+    if code in box and time.time() - box[code][0] < 600:
+        return box[code][1]
+    rows = (client.get_us_chart if ":" in code else client.get_daily_chart)(code)
+    if rows:
+        if len(box) > 400:
+            box.clear()
+        box[code] = (time.time(), rows)
+    return rows
+
+def share_top(client):
+    """한국 거래대금 30위. 한쪽이 받는 동안 다른 쪽은 기다렸다가 같이 씀"""
+    box = share_box()
+    with box["lock"]:
+        if not box["top"] or time.time() - box["top_time"] > 300:
+            box.update(top=client.by_amount()[:30], top_time=time.time())
+        return [dict(x) for x in box["top"]]
+
 def eum_now(client, code):
     """신음양 지금 상태. 10분 동안은 다시 받지 않음. 못 받으면 None"""
     box = eum_box()["state"]
     if code in box and time.time() - box[code][0] < 600:
         return box[code][1]
-    rows = (client.get_us_chart if ":" in code else client.get_daily_chart)(code)
+    rows = share_chart(client, code)
     y = eum_state(rows)
     if y:
         last, before = rows[-1]["close"], rows[-2]["close"]
@@ -2659,7 +2717,6 @@ def eum_now(client, code):
         y.update(close=last, pct=(last / before - 1) * 100, day=rows[-1]["date"], stop=min(y["eum"], y["yang"]),
                  inside=bool(y["above"] and y["spot"] in ("pull", "hold")))
         box[code] = (time.time(), y)
-    time.sleep(0.06)
     return y
 
 def strong_scan(us, tick):
@@ -2668,7 +2725,7 @@ def strong_scan(us, tick):
     if not client:
         return None
     tick(0.02, "거래대금 상위 종목을 고르는 중...")
-    top = (client.us_rank("amount") if us else client.by_amount())[:30]
+    top = client.us_rank("amount")[:30] if us else share_top(client)
     if not top:
         nothing(client)
         return None
@@ -2736,6 +2793,8 @@ def strong_view(us):
     if again or not got or time.time() - got["when"] > 600:
         if again:
             eum_box()["state"].clear()
+            share_box()["charts"].clear()
+            share_box()["top_time"] = 0.0
         bar = st.progress(0.0, "찾는 중...")
         new = strong_scan(us, lambda v, t: bar.progress(min(v, 1.0), t))
         bar.empty()
@@ -2864,18 +2923,12 @@ def sign_work():
         raise StoreError("한국투자증권 인증에 실패했어요.")
     def chart(code):
         if code not in charts:
-            for _ in range(3):
-                rows = client.get_daily_chart(code)
-                if rows:
-                    break
-                time.sleep(0.5)
-            charts[code] = closed_days(rows)
-            time.sleep(0.1)
+            charts[code] = closed_days(share_chart(client, code))
         return charts[code]
     new = [sign_follow(x, chart(x["code"])) if not x.get("sell") else x for x in saved]
     now = dt.now(KST)
     resting = now.weekday() > 4 or not datetime.time(8, 50) <= now.time() < datetime.time(15, 40)
-    top = client.by_amount()[:30] if resting else []
+    top = share_top(client) if resting else []
     if resting and not top:
         raise StoreError("거래대금 순위를 받지 못했어요.")
     market = chart("069500") if top else []
