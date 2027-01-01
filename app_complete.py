@@ -142,6 +142,8 @@ def token_box(key):
 def get_kis_client():
     return KISClient({"APP_KEY": APP_KEY, "APP_SECRET": APP_SECRET, "BASE_URL": BASE_URL})
 
+NEWS_NAMES = {"LG씨엔에스": "LG CNS", "삼성에스디에스": "삼성SDS", "두산에너빌리티": "두산에너", "한화에어로스페이스": "한화에어로", "POSCO홀딩스": "포스코홀딩스", "NAVER": "네이버", "에코프로머티": "에코프로머티리얼즈"}  # 뉴스에서 부르는 이름
+
 class KISClient:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -509,8 +511,10 @@ class KISClient:
                 found.update({x["code"]: x for x in rows})
         return found
 
-    def news(self, code):
-        """한국 종목의 가장 최근 뉴스 제목 (날짜, 제목). 없거나 못 받으면 None"""
+    def news(self, code, name):
+        """제목에 회사 이름이 들어간 가장 최근 뉴스 (날짜, 제목). 없거나 못 받으면 None"""
+        tight = lambda t: re.sub(r"[^0-9a-z가-힣]", "", t.lower())
+        calls = [tight(t) for t in (name, NEWS_NAMES.get(name, "")) if tight(t)]
         self.pace()
         try:
             data = requests.get(self.cfg["BASE_URL"] + "/uapi/domestic-stock/v1/quotations/news-title", timeout=5, headers={
@@ -520,7 +524,7 @@ class KISClient:
                 "FID_INPUT_DATE_1": "", "FID_INPUT_HOUR_1": "", "FID_RANK_SORT_CLS_CODE": "", "FID_INPUT_SRNO": ""}).json()
             for x in data.get("output") or []:
                 day, title = str(x.get("data_dt") or ""), str(x.get("hts_pbnt_titl_cntt") or "").strip()
-                if title and len(day) == 8:
+                if len(day) == 8 and any(t in tight(title) for t in calls):
                     return day, title
         except (requests.RequestException, ValueError, AttributeError, TypeError):
             pass
@@ -2651,6 +2655,7 @@ def eum_now(client, code):
     y = eum_state(rows)
     if y:
         last, before = rows[-1]["close"], rows[-2]["close"]
+        y["cross"] = rows[-y["since"]]["date"] if y["since"] else ""
         y.update(close=last, pct=(last / before - 1) * 100, day=rows[-1]["date"], stop=min(y["eum"], y["yang"]),
                  inside=bool(y["above"] and y["spot"] in ("pull", "hold")))
         box[code] = (time.time(), y)
@@ -2674,7 +2679,7 @@ def strong_scan(us, tick):
         y = eum_now(client, x["code"])
         if y and y["inside"]:
             cap = 0 if us else (client.get_price(x["code"]) or {}).get("cap", 0)
-            rows.append({**y, **x, "rank": i + 1, "cap": cap, "news": None if us else client.news(x["code"])})
+            rows.append({**y, **x, "rank": i + 1, "cap": cap, "news": None if us else client.news(x["code"], x["name"])})
     return {"market": market, "rows": rows, "count": len(top), "time": f"{dt.now(KST):%m월 %d일 %H:%M}", "when": time.time()}
 
 def stop_text(x, us):
@@ -2747,7 +2752,7 @@ def strong_view(us):
     strong_mine(us)
     fresh = lambda x: x["since"] is not None and x["since"] <= 6
     for x in got["rows"]:
-        ago = "오래전" if x["since"] is None else "오늘" if x["since"] == 1 else f"{x['since'] - 1}거래일 전"
+        ago = f"{int(x['cross'][4:6])}/{int(x['cross'][6:])}" if x.get("cross") else "오래전"
         x["big"] = us or x["cap"] >= BIG
         x["sub"] = f"거래대금 {x['rank']}위 · {ago} 통과 · {stop_text(x, us)}"
         x["sub2"] = f"📰 {int(x['news'][0][4:6])}/{int(x['news'][0][6:])} {x['news'][1]}" if x.get("news") else ""
