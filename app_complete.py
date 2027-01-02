@@ -5102,7 +5102,7 @@ def watch_sector(code, name):
 
 @st.cache_resource
 def watch_box():
-    return {"list": None, "lights": {}, "busy": False, "tried": 0.0, "lock": threading.Lock()}
+    return {"list": None, "long": {}, "busy": False, "tried": 0.0, "lock": threading.Lock()}
 
 def watch_load():
     """[{code, name, sec, want, memo}]"""
@@ -5139,7 +5139,8 @@ def watch_put(items, message):
 def watch_lights(codes):
     """{코드: 종합 신호}. 가진 것을 바로 돌려주고 오래된 것은 뒤에서 새로 계산"""
     box = watch_box()
-    old = [c for c in codes if time.time() - box["lights"].get(c, (0, None))[0] > 900]
+    box.setdefault("long", {})  # 90일로 계산한 옛날 값은 쓰지 않음
+    old = [c for c in codes if time.time() - box["long"].get(c, (0, None))[0] > 900]
     with box["lock"]:
         start = old and not box["busy"] and time.time() - box["tried"] > 5
         if start:
@@ -5156,12 +5157,12 @@ def watch_lights(codes):
                             if len(rows) >= 125:
                                 done = closed_days(rows)
                                 y["calm"] = done[-1]["close"] > sum(z["close"] for z in done[-120:]) / 120
-                            box["lights"][c] = (time.time(), y)
+                            box["long"][c] = (time.time(), y)
                         time.sleep(0.06)
             finally:
                 box["busy"] = False
         threading.Thread(target=work, daemon=True).start()
-    return {c: box["lights"][c][1] for c in codes if c in box["lights"]}
+    return {c: box["long"][c][1] for c in codes if c in box["long"]}
 
 def watch_star(x):
     """차트 화면의 관심종목 넣기·빼기 단추. 비밀번호를 넣은 사람에게만 보임"""
