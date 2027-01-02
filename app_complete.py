@@ -2880,6 +2880,7 @@ def bb3_tab(us=False):
         if rows:
             csv_button("미국BB3MACD" if us else "BB3MACD", rows, (US_COLS if us else BASE_COLS) + [("bb3", "BB3 터치"), ("macd", "MACD"), ("gap", "BB3 하단까지(%)"), ("back_text", "5일선 회복")])
 
+MID = 8.9e11  # 시가총액 300위쯤 (2026년 말 0.89조 원)
 BIG = 4.5e12  # 시가총액 100위쯤 (2026년 말 4.7조 원)
 
 @st.cache_resource
@@ -5247,9 +5248,10 @@ def watch_list(us):
             sign = f"{'⚠️' if watch_rank(y)[0] else '⭐'} 종합이 막 켜짐 ({y['one_days']}일째)" + (f", {sign_doubt(y)}" if sign_doubt(y) else f", 거래량 {y['push']:.1f}배" if y["push"] is not None else "")
         if y and y.get("ma") is not None:
             sign += " · 120일선 " + ("위" if y["ma"] else "아래")
+        small = not usd and x["sec"] != "ETF" and p and 0 < (p.get("cap") or 0) < MID  # 300위 밖은 시험 성적이 나빴음
         want = x.get("want") or 0
         goal = "" if not want else f"원하는 가격 {money(want)}" + ("" if not p else " 도착 ★" if p["price"] <= want else f", {(1 - want / p['price']) * 100:.1f}% 더 내려야")
-        rows.append({"code": x["code"], "name": x["name"], "sec": x["sec"], "rank": watch_rank(y), "price": p["price"] if p else 0, "pct": p["pct"] if p else 0, "none": not p, "sub": f"{x['sec']} · {sign}" if len(order) > 1 and pick == "전체" else sign, "sub2": " · ".join(t for t in (goal, x.get("memo")) if t)})
+        rows.append({"code": x["code"], "name": x["name"], "sec": x["sec"], "rank": watch_rank(y), "price": p["price"] if p else 0, "pct": p["pct"] if p else 0, "none": not p, "sub": f"{x['sec']} · {sign}" if len(order) > 1 and pick == "전체" else sign, "sub2": " · ".join(t for t in ("⚠️ 작은 회사, 조심 (시총 300위 밖)" if small else "", goal, x.get("memo")) if t)})
     calm = (lights.get(index) or {}).get("calm")
     if calm is False:
         st.warning("지금은 시장이 120일 평균 아래라, 규칙대로면 **순위가 높아도 새로 사지 않는 때**예요.")
