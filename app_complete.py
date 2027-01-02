@@ -37,6 +37,7 @@ st.markdown("""<style>
 [class*="st-key-chart_"]{gap:.2rem}
 [data-stale="true"],[data-stale="true"] *{transition:none!important}
 [data-stale="true"]{opacity:1!important}
+[class*="st-key-starbox_"]{margin:0 0 -50px auto!important;align-self:flex-end;width:auto!important;height:34px;position:relative;z-index:3}[class*="st-key-starbox_"] button{min-height:34px!important;height:34px;padding:0 11px!important;border-radius:9px!important}[class*="st-key-starbox_"] button p{font-size:14px!important}
 [class*="st-key-card_"]{scroll-margin-top:70px;position:relative;border-top:1px solid #94a3b855}
 [class*="st-key-card_"] [data-testid="stElementContainer"]:has(.stButton),[class*="st-key-card_"] .stElementContainer:has(.stButton){position:absolute!important;inset:0;z-index:2;width:100%!important;height:100%}
 [class*="st-key-card_"] .stButton,[class*="st-key-card_"] .stButton>*{height:100%;width:100%}
@@ -2392,7 +2393,7 @@ def draw_chart(row, where="my", token=""):
     if sig is None or df["signal"].isna().all():
         st.caption(f"상장한 지 얼마 안 돼 가격이 {len(df)}일 치뿐이라 BB3와 MACD는 아직 다 나오지 않아요. {tip}")
         return
-    flow_line(row["code"])
+    flow_line(row["code"], key)
     last, y, e = df.iloc[-1], yang_state(df.to_dict("records")), eum_state(df.to_dict("records"))
     if e and where not in ("yang", "uyang"):
         st.caption(f"**신음양: {e['text']}** · 음(검정) {money(e['eum'])}, 양(분홍) {money(e['yang'])}")
@@ -2409,9 +2410,9 @@ CHART_PAGE = r"""<!doctype html><meta charset="utf-8"><meta name="viewport" cont
 select,button{height:34px;background:none;color:var(--i);font-size:16px;font-weight:600;font-family:inherit;cursor:pointer}select{border:1px solid var(--l);border-radius:9px;padding:0 6px;max-width:92px}select option{color:#15171a;background:#fff}
 button{border:0;padding:0 11px;font-size:14px;color:var(--s)}button.on{background:var(--g);color:var(--w)}#a{border:1px solid var(--l);border-radius:9px;padding:0 9px;color:var(--i);white-space:nowrap}#a.on{background:var(--g);color:var(--w);border-color:var(--g)}#k button{flex:1;padding:0 2px;white-space:nowrap}@media(max-width:380px){.b{gap:4px}select{max-width:74px;padding:0 1px;font-size:16px}#k button{padding:0 6px;font-size:13px}#a{padding:0 6px}}@media(max-width:345px){#k button{padding:0 4px;font-size:12px}.b{gap:4px}select{max-width:62px;padding:0 1px}button{padding:0 6px;font-size:13px}#a{padding:0 5px}}select:focus-visible,button:focus-visible{outline:2px solid var(--g);outline-offset:-2px}
 #t{height:38px;line-height:18px;color:var(--s);font-size:12px;overflow:hidden;white-space:nowrap}#t b{color:var(--i);font-size:15px}#z{color:var(--s);font-size:10px;text-align:right;opacity:.7}
-#w{position:relative}#c{height:calc(100vh - 138px);min-height:270px;touch-action:pan-y}.n{position:absolute;left:4px;z-index:3;pointer-events:none;font-size:12px;font-weight:700;white-space:nowrap;line-height:16px}.n span{margin-right:7px}#m{color:var(--s);padding:20px 4px}</style>
+#f{display:grid;grid-template-columns:repeat(3,1fr);height:42px;box-sizing:border-box;margin:0 0 5px;border:1px solid var(--l);border-radius:9px;text-align:center;line-height:17px;padding-top:3px;white-space:nowrap;overflow:hidden}#f[hidden]{display:none}#f div+div{border-left:1px solid var(--l)}#f span{font-size:12px;color:var(--s)}#f b{font-size:14px}#f small{display:block;font-size:11px;color:var(--s)}body.fl #c{height:calc(100vh - 185px)}#w{position:relative}#c{height:calc(100vh - 138px);min-height:270px;touch-action:pan-y}.n{position:absolute;left:4px;z-index:3;pointer-events:none;font-size:12px;font-weight:700;white-space:nowrap;line-height:16px}.n span{margin-right:7px}#m{color:var(--s);padding:20px 4px}</style>
 <div class="b"><select id="u" aria-label="봉 종류"><option value="d">일봉</option><option value="w">주봉</option><option value="m">월봉</option><option value="n">3분</option><option value="q">15분</option><option value="h">60분</option></select><select id="r" aria-label="보는 기간"></select><select id="s" aria-label="몇 초마다 다음 차트로 돌려볼지" hidden><option value="0">▶ 자동</option><option value="3">3초마다</option><option value="5">5초마다</option><option value="10">10초마다</option></select><button id="a" hidden></button><div id="k"><button data-k="b">BB3</button><button data-k="y">음양</button><button data-k="n">신음양</button><button data-k="g">가자</button><button data-k="t">추세</button><button data-k="a">종합</button></div></div>
-<div id="t"></div><div id="w"><div id="c"></div><div class="n" id="n0"></div><div class="n" id="n1"></div><div class="n" id="n2"></div><div class="n" id="n3"></div></div><div id="z">차트 도구: TradingView Lightweight Charts™</div>
+<div id="t"></div><div id="f" hidden></div><div id="w"><div id="c"></div><div class="n" id="n0"></div><div class="n" id="n1"></div><div class="n" id="n2"></div><div class="n" id="n3"></div></div><div id="z">차트 도구: TradingView Lightweight Charts™</div>
 <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.0.8/dist/lightweight-charts.standalone.production.js" integrity="sha384-8J8e9bGIwf7e9BLO5rwf4zJwNRKcypGnvuGzORD/t4TrFA1gWbl3Hsi/RvyWwBKl" crossorigin="anonymous"></script>
 <script>
 const KEY='__KEY__',AVG=__AVG__,DEC=__DEC__,L=window.LightweightCharts,$=i=>document.getElementById(i),P=parent.document,RED='#e5383b',BLUE='#2f7bf6',YANG='#ff3b3b',EUM='#4a78f0',MAC='#f97316',SIG='#a24bd0',GOLD='#d99a1c',BLACK='#111111',PINK='#e83ef0',GREEN='#12c42a';
@@ -2460,10 +2461,14 @@ const ahead=(k='s',m=25,need=52)=>{const o=[],n=bars.length;let t=n?bars[n-1].ti
 // 지금 자리: 음(검정)이 양(분홍) 위면 상승 추세, 두 선 아래면 폭락 주의
 const spot=i=>{const b=bars[i];if(!b||b.f==null||b.s==null)return null;if(b.close<Math.min(b.f,b.s))return [BLUE,'두 선 아래 주의'];if(b.f>b.s)return b.close<b.f?[BLUE,'검정선 깨짐']:b.close<=b.f*1.05&&bars.slice(Math.max(0,i-2),i+1).some(x=>x.f!=null&&x.low<=x.f*1.02)?[RED,'눌림목']:[RED,'상승 추세'];return ['var(--s)','기다림']};
 const vol=v=>v>=1e8?(v/1e8).toFixed(1)+'억':v>=1e4?(v/1e4).toFixed(1)+'만':Math.round(v)+'';
+// 외국인·기관·개인 순매수 수량. 차트에서 누른 날의 것이고, 아래 작은 글씨는 그날까지 5일을 더한 것
+let flows=[],flowText='';const shares=v=>(v>0?'+':v<0?'-':'')+(Math.abs(v)>=1e4?vol(Math.abs(v)):Math.abs(v).toLocaleString('ko-KR'));
+function flowBox(b){const e=$('f');if(!flows.length||!b)return;let i=unit==='d'?flows.findIndex(x=>x.d===b.time):flows.length-1;const late=unit==='d'&&b===bars[bars.length-1]&&i<0;if(late)i=flows.length-1;const q=flows[i],d5=q&&i>=4?flows.slice(i-4,i+1):null;
+  e.innerHTML=[['외국인',0],['기관',1],['개인',2]].map(([t,k])=>{const v=q?q.v[k]:null;return `<div><span>${t}</span> <b style="color:${v>0?RED:v<0?BLUE:'inherit'}">${v==null?'-':shares(v)}</b><small>${q?(late||unit!=='d'?when(q.d).slice(5)+' · ':'')+(d5?'5일 '+shares(d5.reduce((a,x)=>a+x.v[k],0)):'주'):'최근 30일만'}</small></div>`}).join('')}
 function key(){for(const b of $('k').children)b.classList.toggle('on',b.dataset.k===mode)}
 function legend(b){b=b||bars[bars.length-1];if(!b){$('t').textContent=day()?'분봉을 불러오는 중이에요. 몇 초만 기다려 주세요.':'';for(let i=0;i<4;i++)$('n'+i).innerHTML='';return}const i=bars.indexOf(b),p=i>0?bars[i-1].close:b.open,r=(b.close/p-1)*100,x=(c,t,v)=>`<span style="color:${c}">${t}${v==null?'':' '+v}</span>`,f=v=>v==null?null:fmt(v),g=v=>v==null?null:v.toFixed(1);
   $('t').innerHTML=`<b>${fmt(b.close)}</b> <span style="color:${r>0?RED:r<0?BLUE:'inherit'};font-weight:700">${r>0?'+':''}${r.toFixed(2)}%</span> ${when(b.time).slice(typeof b.time==='number'?0:2)}<br>시 ${fmt(b.open)} 고 ${fmt(b.high)} 저 ${fmt(b.low)} 거래 ${vol(b.v)}`;
-  $('n0').innerHTML=mode==='a'?(b.oa==null?x('var(--s)','종합: 자료가 모자라요'):x(b.oa?GREEN:'var(--s)',b.oa?'종합 켜짐':'종합 꺼짐',`${b.na}${{d:'일',w:'주',m:'달'}[unit]||'칸'}째`)+x(b.tx<=0?RED:b.tx>b.ts?GREEN:GOLD,'● 신호등')+x(b.y>b.e?GREEN:RED,'● 음양')+(inA.includes(b)?x(GOLD,'▲ 사는 자리'):outA.includes(b)?x(BLUE,'▼ 파는 자리'):'')):mode==='t'?x(MAC,'추세 12',f(b.tr))+(b.tr==null?'':b.close>b.tr?x(RED,'주가가 선 위'):x(BLUE,'주가가 선 아래'))+(hit.includes(b)?x(GOLD,'▲ 진입 타점'):out.includes(b)?x(BLUE,'▼ 팔 자리'):''):mode==='g'?(b.go==null?x('var(--s)','가자'):x(b.gd>0?GREEN:RED,'가자',f(b.go))+x(b.gd>0?GREEN:RED,`${b.gd>0?'오름':'내림'} ${b.gn}${{d:'일',w:'주',m:'달'}[unit]||'칸'}째`)):mode==='n'?x('var(--i)','음',f(b.f))+x(PINK,'양',f(b.s))+(spot(i)?x(...spot(i)):''):mode==='y'?x(YANG,'양',f(b.y))+x(EUM,'음',f(b.e)):x('#1fa971','BB3 하단',f(b.lo))+x('#f59e0b','5선')+x('#94a3b8','20선');
+  flowBox(b);$('n0').innerHTML=mode==='a'?(b.oa==null?x('var(--s)','종합: 자료가 모자라요'):x(b.oa?GREEN:'var(--s)',b.oa?'종합 켜짐':'종합 꺼짐',`${b.na}${{d:'일',w:'주',m:'달'}[unit]||'칸'}째`)+x(b.tx<=0?RED:b.tx>b.ts?GREEN:GOLD,'● 신호등')+x(b.y>b.e?GREEN:RED,'● 음양')+(inA.includes(b)?x(GOLD,'▲ 사는 자리'):outA.includes(b)?x(BLUE,'▼ 파는 자리'):'')):mode==='t'?x(MAC,'추세 12',f(b.tr))+(b.tr==null?'':b.close>b.tr?x(RED,'주가가 선 위'):x(BLUE,'주가가 선 아래'))+(hit.includes(b)?x(GOLD,'▲ 진입 타점'):out.includes(b)?x(BLUE,'▼ 팔 자리'):''):mode==='g'?(b.go==null?x('var(--s)','가자'):x(b.gd>0?GREEN:RED,'가자',f(b.go))+x(b.gd>0?GREEN:RED,`${b.gd>0?'오름':'내림'} ${b.gn}${{d:'일',w:'주',m:'달'}[unit]||'칸'}째`)):mode==='n'?x('var(--i)','음',f(b.f))+x(PINK,'양',f(b.s))+(spot(i)?x(...spot(i)):''):mode==='y'?x(YANG,'양',f(b.y))+x(EUM,'음',f(b.e)):x('#1fa971','BB3 하단',f(b.lo))+x('#f59e0b','5선')+x('#94a3b8','20선');
   $('n1').innerHTML=mode==='g'?(b.tx==null?x('var(--s)','3중 EMA 오실레이터 12'):x(b.tu?GREEN:RED,'오실레이터 12',b.tx.toFixed(2))+x(SIG,'시그널',b.ts.toFixed(2))+(b.tx<=0?x(RED,'● 빨강 신호'):b.tx>b.ts?x(GREEN,'● 초록 신호'):x(GOLD,'● 노랑 신호'))):mode!=='b'?'':x(MAC,'MACD',f(b.macd))+x(SIG,'시그널',f(b.sig));$('n2').innerHTML=mode!=='b'&&mode!=='g'?x(YANG,'먼저달려 14',g(b.wr)):'';$('n3').innerHTML=mode!=='b'&&mode!=='g'?x(YANG,'달',g(b.dal))+x(EUM,'려',g(b.ryeo)):''}
 // 칸마다 이름표를 그 칸의 왼쪽 위에 둠
 function place(){let y=0;const id=mode!=='b'&&mode!=='g'?[0,2,3]:[0,1];chart.panes().forEach((p,i)=>{$('n'+id[i]).style.top=y+3+'px';y+=p.getHeight()+1})}
@@ -2476,7 +2481,7 @@ function draw(){S.k.setData(bars.map(b=>({time:b.time,open:b.open,high:b.high,lo
   S.h&&S.h.setData(bars.map(b=>b.macd==null?{time:b.time}:{time:b.time,value:b.macd-b.sig,color:(b.macd>=b.sig?RED:BLUE)+'bb'}));legend()}
 function show(){const n=bars.length,w=unit==='w'?5:unit==='m'?21:1,k=range>0?Math.max(12,Math.round(range/w)):n;if(!n)return;chart.timeScale().setVisibleLogicalRange({from:n-Math.min(k,n)-.5,to:n+(mode==='y'&&n>=52?25:mode==='t'&&n>=49?13:1)})}
 function mark(){const l=RN[unit]||RN.d;$('r').innerHTML=(range<0?'<option value="-1">직접</option>':'')+l.map(([v,t])=>`<option value="${v}">${t}</option>`).join('');$('u').value=unit;$('r').value=range;if(TOK)try{if(range>=0)held=range;sessionStorage.setItem('solo',JSON.stringify([TOK,mode,unit,held,auto]))}catch(x){}}
-function pull(){theme();const h=read('ch'),n=read('cn'),q=read('cm'),z=read('cq'),x=h.length+'|'+q+'|'+z+'|'+n;if(!n||x===seen)return;const first=!seen;seen=x;const m=new Map();for(const b of parse(h))m.set(b.time,b);for(const b of parse(n))m.set(b.time,b);
+function pull(){theme();const ft=read('cf');if(ft!==flowText){flowText=ft;flows=ft.split(';').filter(Boolean).map(x=>{const [d,...v]=x.split(',');return {d:iso(d),v:v.map(Number)}});$('f').hidden=!flows.length;document.body.classList.toggle('fl',!!flows.length);flowBox(bars[bars.length-1]);for(const t of [60,400])setTimeout(()=>{try{place()}catch(x){}},t)}const h=read('ch'),n=read('cn'),q=read('cm'),z=read('cq'),x=h.length+'|'+q+'|'+z+'|'+n;if(!n||x===seen)return;const first=!seen;seen=x;const m=new Map();for(const b of parse(h))m.set(b.time,b);for(const b of parse(n))m.set(b.time,b);
   const v=first||!bars.length?null:chart.timeScale().getVisibleLogicalRange(),was=bars.length,head=was?bars[0].time:0;raw=[...m.values()].sort((a,b)=>a.time<b.time?-1:1);mins=parse(q);quarter=parse(z);calc();draw();
   if(first&&auto)tick();if(!v||range===0)show();else{const pre=Math.max(0,bars.findIndex(b=>b.time>=head)),d=v.to>=was-1?bars.length-was:pre;if(d)chart.timeScale().setVisibleLogicalRange({from:v.from+d,to:v.to+d})}}
 if(!L)$('c').innerHTML='<p id="m">차트를 불러오지 못했어요. 인터넷을 확인하고 종목을 다시 눌러 주세요.</p>';
@@ -2635,7 +2640,7 @@ def flow_days(code):
         raise ValueError("no flow")  # 못 받은 것은 기억하지 않음
     return days
 
-def flow_line(code):
+def flow_line(code, key=""):
     """차트 아래의 업종, 테마, 수급 표"""
     if ":" in code:
         return
@@ -2646,6 +2651,8 @@ def flow_line(code):
         days = flow_days(code)
     except Exception:
         return
+    # 차트 위의 외국인·기관·개인 칸이 읽어 갈 순매수 수량(주)
+    st.markdown(f"<span class='cf{key}' style='display:none'>{';'.join(f'{d["date"][2:]},{d["frgn"]:.0f},{d["orgn"]:.0f},{d["prsn"]:.0f}' for d in reversed(days))}</span><i class='solo_hide'></i>", unsafe_allow_html=True)
     cell = lambda v: f"<td style='text-align:right;padding:3px 0;font-weight:600;color:{color(v)}'>{flow_won(v)}</td>"
     sums = {n: flow_sum(days, n) for n in (1, 5, 20)}
     rows = "".join(f"<tr><td style='padding:3px 0'>{t} <span style='font-size:12px;opacity:.7'>{run_text(sums[1][k + '_run'])}</span></td>" + "".join(cell(sums[n][k]) for n in sums) + "</tr>"
@@ -5132,7 +5139,9 @@ def watch_star(x):
     except StoreError:
         return
     have = any(y["code"] == x["code"] for y in items)
-    if st.button("★ 관심종목에서 빼기" if have else "☆ 관심종목에 넣기", key=f"star_{x['code']}"):
+    with keyed(f"starbox_{x['code'].replace(':', '_').replace('/', '_')}"):
+        hit = st.button("★ 관심" if have else "☆ 관심", key=f"star_{x['code']}", help="관심종목에서 빼기" if have else "관심종목에 넣기")
+    if hit:
         try:
             watch_save([y for y in items if y["code"] != x["code"]] if have else items + [{"code": x["code"], "name": x["name"], "sec": watch_sector(x["code"], x["name"]), "want": 0, "memo": ""}])
         except StoreError as e:
