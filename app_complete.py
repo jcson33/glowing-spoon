@@ -2747,7 +2747,7 @@ def flow_tab():
     if fit:
         csv_button("수급", fit, BASE_COLS + [("sector", "섹터"), ("theme", "테마"), ("frgn_won", "외국인 순매수(원)"), ("orgn_won", "기관 순매수(원)"), ("run", "연속일"), ("move", "기간 등락률(%)")])
 
-def result_cards(where, rows, limit=60):
+def result_cards(where, rows, limit=60, line=None):
     """결과 목록. 누르면 차트가 펼쳐짐"""
     for x in rows[:limit]:
         price = "…" if x.get("none") else f"${x['price']:,.2f}" if ":" in x["code"] else f"{x['price']:,.0f}원"
@@ -2759,7 +2759,7 @@ def result_cards(where, rows, limit=60):
                         f"<div style='text-align:right;white-space:nowrap'><div style='font-size:17px;font-weight:700'>{price}</div>"
                         f"<div style='font-size:14px;font-weight:600;color:{color(x['pct'])}'>{'' if x.get('none') else f"{x['pct']:+.2f}%"}</div></div></div>", unsafe_allow_html=True)
             if st.button(f"{x['name']} 차트", key=f"pick_{where}_{x['code']}"):
-                solo_open(x, where, rows[:limit])
+                solo_open(x, where, line or rows[:limit])
     if len(rows) > limit:
         st.caption(f"위에서부터 {limit}종목만 보여요. 나머지 {len(rows) - limit}종목은 CSV에 있어요.")
 
@@ -2899,6 +2899,31 @@ def share_chart(client, code):
             box.clear()
         box[code] = (time.time(), rows)
     return rows
+
+def long_chart(client, code):
+    """일봉 약 270일. 신호가 언제 켜졌는지 알려면 최근 90일로는 모자람. 옛날 것은 하루에 한 번만 받음"""
+    new = share_chart(client, code)
+    if not new:
+        return new
+    box, today = share_box().setdefault("older", {}), f"{dt.now(KST):%Y%m%d}"
+    if box.get(code, ("",))[0] != today:
+        old = {}
+        for k in (100, 235):
+            part = None
+            for _ in range(3):
+                part = (client.get_us_chart if ":" in code else client.get_daily_chart)(code, until=datetime.datetime.now() - datetime.timedelta(days=k))
+                if part is not None:
+                    break
+                time.sleep(0.4)
+            if part is None:
+                if k == 100:
+                    return None  # 중간이 비면 신호가 틀리므로 다음에 다시
+                break
+            old.update({x["date"]: x for x in part})
+        if len(box) > 400:
+            box.clear()
+        box[code] = (today, old)
+    return [x for _, x in sorted({**box[code][1], **{x["date"]: x for x in new}}.items())]
 
 def share_top(client):
     """한국 거래대금 30위. 한쪽이 받는 동안 다른 쪽은 기다렸다가 같이 씀"""
@@ -3321,7 +3346,7 @@ def light_word(y, calm):
     if y["one"] and y["one_days"] <= 3:
         return ("⭐ 막 켜졌어요", "규칙대로면 사는 자리예요.") if calm else ("⭐ 막 켜졌지만 시장이 약해요", "시장이 120일 평균 아래라 규칙대로면 새로 사지 않아요.")
     if y["one"]:
-        return f"켜진 지 {y['one_days']}일째", "가지고 있으면 그대로 두는 자리예요. 새로 사기에는 늦었어요."
+        return f"켜진 지 {y['one_days']}일째", "가지고 있으면 그대로 두는 자리예요." + ("" if calm else " 시장이 약해서 규칙대로면 새로 사지는 않아요.")
     if y["lamp"] == 0:
         return "꺼짐", "신호등이 빨강이라 규칙대로면 가지고 있지 않는 자리예요."
     return "꺼짐", "신호등이 초록이고 음양도 켜지면 사는 자리가 돼요." if y["lamp"] != 2 and not y["above"] else "신호등은 초록이지만 음양이 아직 꺼져 있어요." if y["lamp"] == 2 else "음양은 켜졌고, 신호등이 초록이 되면 사는 자리가 돼요."
@@ -3341,7 +3366,7 @@ def light_find(us, calm):
     if not client:
         return
     with st.spinner(f"{name} 신호를 보는 중..."):
-        y = light_one(share_chart(client, code) or [])
+        y = light_one(long_chart(client, code) or [])
     if not y:
         st.warning(f"{name}은(는) 상장한 지 얼마 안 됐거나 차트를 받지 못했어요.")
         return
@@ -3369,7 +3394,7 @@ def light_stocks(us, client, calm):
         bar, rows = st.empty(), []
         for i, (code, name) in enumerate(mine.items()):
             bar.progress((i + 1) / len(mine), f"내 종목을 보는 중: {name}")
-            y = light_one(share_chart(client, code) or [])
+            y = light_one(long_chart(client, code) or [])
             if y:
                 rows.append({**y, "code": code, "name": name, "sub": light_text(y)})
         bar.empty()
@@ -3390,6 +3415,8 @@ def light_stocks(us, client, calm):
         for i, x in enumerate(top):
             bar.progress((i + 1) / len(top), f"{x['name']} ({i + 1}/{len(top)})")
             y = light_one(share_chart(client, x["code"]) or [])
+            if y and y["lamp"] == 2:  # 초록인 것만 긴 자료로 다시 봄
+                y = light_one(long_chart(client, x["code"]) or []) or y
             if y and y["lamp"] == 2 and (y["hit"] or y["one"] and y["one_days"] <= 3 or y["since"] and y["since"] <= 3):
                 found.append({**x, **y, "price": x["price"], "pct": x["pct"], "sub": f"거래대금 {i + 1}위 · {light_text(y)}"})
         bar.empty()
@@ -5123,9 +5150,13 @@ def watch_lights(codes):
                 client = get_kis_client()
                 if client.authenticate():
                     for c in old:
-                        rows = share_chart(client, c)
+                        rows = long_chart(client, c)
                         if rows:
-                            box["lights"][c] = (time.time(), light_one(rows) or {})
+                            y = light_one(rows) or {}
+                            if len(rows) >= 125:
+                                done = closed_days(rows)
+                                y["calm"] = done[-1]["close"] > sum(z["close"] for z in done[-120:]) / 120
+                            box["lights"][c] = (time.time(), y)
                         time.sleep(0.06)
             finally:
                 box["busy"] = False
@@ -5151,6 +5182,16 @@ def watch_star(x):
             return
         st.rerun()
 
+WATCH_STEPS = ("⭐ 막 켜짐: 규칙의 사는 자리", "🟢 켜짐, 오르는 힘이 강함", "🟡 켜짐, 힘이 약해짐", "🟢 꺼짐, 음양이 켜지면 사는 자리", "🟡 꺼짐, 더 기다리기", "🔴 빨강, 사지 않기", "신호 확인 중")
+
+def watch_rank(y):
+    """매수 우선 순위: (단계, 단계 안에서의 차례). 막 켜진 것은 최근 것부터, 나머지는 오르는 힘이 큰 것부터"""
+    if not y or "lamp" not in y:
+        return 6, 0
+    if y["one"] and y["one_days"] <= 3:
+        return 0, y["one_days"] - min(max(y["osc"], 0), 9) / 10
+    return (1 if y["lamp"] == 2 else 2) if y["one"] else {2: 3, 1: 4, 0: 5}[y["lamp"]], -y["osc"]
+
 @st.fragment(run_every=5)
 def watch_list(us):
     me = "uwatch" if us else "watch"
@@ -5169,24 +5210,30 @@ def watch_list(us):
     pick = "전체"
     if len(order) > 1:
         pick = st.pills("섹터", ["전체", *order], default="전체", key=f"{me}_sec", format_func=lambda g: f"{g} {len(items) if g == '전체' else count.get(g, 0)}", label_visibility="collapsed") or "전체"
-    codes = tuple(x["code"] for x in items)
-    prices, lights = live_prices(codes, me) or {}, watch_lights(codes)
+    codes, index = tuple(x["code"] for x in items), "US:AMS:SPY" if us else "069500"
+    prices, lights = live_prices(codes, me) or {}, watch_lights((index, *codes))
     rows = []
     for x in items:
         p, y = prices.get(x["code"], (None, 0))[0], lights.get(x["code"])
         usd = ":" in x["code"]
         money = lambda v: f"${v:,.2f}" if usd else f"{v:,.0f}원"
-        sign = "신호 확인 중" if y is None else f"{LAMPS[y['lamp']]} 종합 {'켜짐' if y['one'] else '꺼짐'} {y['one_days']}일째" if y and y["one_days"] else "신호 자료 부족"
+        sign = "신호 확인 중" if y is None else "신호 자료 부족" if "lamp" not in y else f"{LAMPS[y['lamp']]} 종합 {'켜짐' if y['one'] else '꺼짐'} {y['one_days']}일째" if y and y["one_days"] else "신호 자료 부족"
         if y and y.get("one") and y["one_days"] <= 3:
             sign = f"⭐ 종합이 막 켜짐 ({y['one_days']}일째)"
         want = x.get("want") or 0
         goal = "" if not want else f"원하는 가격 {money(want)}" + ("" if not p else " 도착 ★" if p["price"] <= want else f", {(1 - want / p['price']) * 100:.1f}% 더 내려야")
-        rows.append({"code": x["code"], "name": x["name"], "sec": x["sec"], "price": p["price"] if p else 0, "pct": p["pct"] if p else 0, "none": not p, "sub": sign, "sub2": " · ".join(t for t in (goal, x.get("memo")) if t)})
-    for g in order:
-        if pick in ("전체", g):
-            part = [x for x in rows if x["sec"] == g]
-            st.markdown(f"##### {g} ({len(part)})")
-            result_cards(f"{me}_{WATCH_KINDS.index(g) if g in WATCH_KINDS else hashlib.md5(g.encode()).hexdigest()[:5]}", part, 100)
+        rows.append({"code": x["code"], "name": x["name"], "sec": x["sec"], "rank": watch_rank(y), "price": p["price"] if p else 0, "pct": p["pct"] if p else 0, "none": not p, "sub": f"{x['sec']} · {sign}" if len(order) > 1 and pick == "전체" else sign, "sub2": " · ".join(t for t in (goal, x.get("memo")) if t)})
+    calm = (lights.get(index) or {}).get("calm")
+    if calm is False:
+        st.warning("지금은 시장이 120일 평균 아래라, 규칙대로면 **순위가 높아도 새로 사지 않는 때**예요.")
+    rows = sorted([x for x in rows if pick in ("전체", x["sec"])], key=lambda x: x["rank"])
+    for n, x in enumerate(rows):
+        x["name"] = f"{n + 1}. {x['name']}"
+    for group, title in enumerate(WATCH_STEPS):
+        part = [x for x in rows if x["rank"][0] == group]
+        if part:
+            st.markdown(f"**{title} ({len(part)})**")
+            result_cards(f"{me}_{group}", part, 100, rows)
 
 @st.fragment(run_every=2)
 def watch_wait(us):
@@ -5266,7 +5313,7 @@ def watch_tab(us=False):
                 watch_put([y for y in items if y["code"] != x["code"]], f"{x['name']}: 관심종목에서 뺐어요")
     watch_list(us)
     if mine:
-        st.caption("시세는 5초마다 바뀌어요. 종합 신호는 마지막으로 장이 끝난 날 기준이고, 시장이 120일 평균 위인지는 신음양의 신호등에서 봐 주세요. 종목을 누르면 차트가 나와요.")
+        st.caption("순위는 종합 신호로 저절로 바뀌어요. 막 켜진 종목이 맨 위이고, 같은 칸에서는 오르는 힘이 큰 것부터예요. 신호는 마지막으로 장이 끝난 날 기준이고, 꼭 오른다는 뜻은 아니에요. 종목을 누르면 차트가 나와요.")
 
 @st.fragment
 def country(us):
