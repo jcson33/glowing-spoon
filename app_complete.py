@@ -1,4 +1,6 @@
 import streamlit as st
+import difflib
+import unicodedata
 import urllib.parse
 import requests
 import pandas as pd
@@ -3323,7 +3325,8 @@ def light_find(us, calm):
     if not names:
         st.selectbox("종목 검색", [], index=None, placeholder="🔍 종목 이름을 준비하는 중이에요", disabled=True, key=f"{me}_wait", label_visibility="collapsed")
         return
-    text = st.selectbox("종목 검색", names, index=None, placeholder="🔍 종목 이름이나 코드 (예: " + ("엔비디아)" if us else "삼성전자)"), key=f"{me}_text", label_visibility="collapsed")
+    text = pick_box(st.selectbox, "종목 검색", names, index=None, placeholder="🔍 종목 이름이나 코드 (예: " + ("엔비디아)" if us else "삼성전자)"), key=f"{me}_text", label_visibility="collapsed")
+    text = typed_name(us, text, f"{me}_near") if text else None
     if not text:
         return
     code, name = search_code(us, text)
@@ -4935,6 +4938,50 @@ def search_names(us):
         threading.Thread(target=work, daemon=True).start()
     return box["list"]
 
+VOWELS = str.maketrans({"\u1162": "\u1166", "\u1164": "\u1168", "\u116b": "\u1170", "\u116c": "\u1170"})  # ㅐ=ㅔ, ㅒ=ㅖ, ㅙ=ㅞ, ㅚ=ㅞ
+
+def sound(text):
+    """소리가 같은 글자를 하나로. 애코프로와 에코프로를 같게 봄"""
+    return unicodedata.normalize("NFD", flat(text)).translate(VOWELS)
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=4)
+def sound_list(names):
+    return [(sound(x.rsplit(" · ", 1)[0]), x) for x in names]
+
+def near_names(us, text):
+    """적은 글자와 비슷한 종목들. 똑같은 것, 그 글자로 시작하는 것, 들어 있는 것, 조금 틀린 것 차례. (목록, 첫째가 똑같은지)"""
+    names, key = search_names(us), sound(text)
+    if not key or not names:
+        return [], False
+    rows = sound_list(tuple(names))
+    same = [x for k, x in rows if k == key or x.rsplit(" · ", 1)[1] == text.strip().upper()]
+    head = sorted((x for k, x in rows if k.startswith(key) and x not in same), key=len)
+    has = sorted((x for k, x in rows if key in k and x not in same and x not in head), key=len)
+    out = same + head + has
+    if not out:
+        close = difflib.get_close_matches(key, [k for k, _ in rows], 6, 0.75)
+        out = [x for c in close for k, x in rows if k == c]
+    return list(dict.fromkeys(out))[:8], bool(same)
+
+def typed_name(us, text, key):
+    """목록에 없는 글자를 적었을 때 비슷한 종목으로 바꿈. 여럿이면 고르게 함"""
+    if " · " in text:
+        return text
+    found, same = near_names(us, text)
+    if not found:
+        st.caption(f"'{text}'와(과) 비슷한 종목을 찾지 못했어요. 이름을 다시 확인해 주세요.")
+        return None
+    if len(found) == 1:
+        return found[0]
+    return st.pills(f"'{text}' 찾은 종목. 눌러서 고르세요", found, default=found[0] if same else None, key=f"{key}_{text}")
+
+def pick_box(make, *args, **kw):
+    """목록에 없는 글자도 적을 수 있는 칸. 옛날 Streamlit이면 목록에서만 고름"""
+    try:
+        return make(*args, accept_new_options=True, **kw)
+    except TypeError:
+        return make(*args, **kw)
+
 def search_code(us, text):
     """고른 글자 -> (코드, 이름)"""
     name, code = text.rsplit(" · ", 1)
@@ -4958,9 +5005,10 @@ def search_pick(us):
         return
     def chosen():
         st.session_state[f"{where}_new"] = True
-    text = st.selectbox("종목 조회", names, index=None, placeholder="🔍 종목 조회 (예: " + ("엔비디아, NVDA)" if us else "삼성전자, 005930)"),
+    text = pick_box(st.selectbox, "종목 조회", names, index=None, placeholder="🔍 종목 조회 (예: " + ("엔비디아, NVDA)" if us else "삼성전자, 005930)"),
                         key=f"{where}_text", on_change=chosen, label_visibility="collapsed")
     new = st.session_state.pop(f"{where}_new", False)
+    text = typed_name(us, text, f"{where}_near") if text else None
     if text:
         code, name = search_code(us, text)
         if new:
@@ -5129,6 +5177,13 @@ def watch_list(us):
             st.markdown(f"##### {g} ({len(part)})")
             result_cards(f"{me}_{WATCH_KINDS.index(g) if g in WATCH_KINDS else hashlib.md5(g.encode()).hexdigest()[:5]}", part, 100)
 
+@st.fragment(run_every=2)
+def watch_wait(us):
+    """종목 이름 목록이 준비되면 저절로 다시 그림"""
+    if search_names(us):
+        st.rerun()
+    st.caption("종목 이름을 준비하는 중이에요. 준비되면 저절로 나와요.")
+
 def watch_tab(us=False):
     if not GIST_TOKEN:
         st.info("종목을 앱에 저장하도록 설정하면 쓸 수 있어요.")
@@ -5149,9 +5204,17 @@ def watch_tab(us=False):
     kinds = [*WATCH_KINDS, *dict.fromkeys(x["sec"] for x in items if x["sec"] not in WATCH_KINDS)]
     with st.expander("➕ 관심종목 추가", expanded=not mine):
         if not names:
-            st.caption("종목 이름을 준비하는 중이에요. 몇 초 뒤에 메뉴의 관심종목을 다시 눌러 주세요.")
+            watch_wait(us)
         else:
-            picked = st.multiselect("종목 (여러 개 골라도 돼요)", names, key=f"{me}_add_{no}", placeholder="이름을 적고 고르세요")
+            raw = pick_box(st.multiselect, "종목 (하나 고르고 이어서 또 적으면 돼요)", names, key=f"{me}_add_{no}", placeholder="이름을 적고 고르세요")
+            picked = [x for x in raw if " · " in x]
+            for word in dict.fromkeys(w.strip() for x in raw if " · " not in x for w in x.split(",") if w.strip()):
+                found, same = near_names(us, word)
+                if not found:
+                    st.caption(f"'{word}'와(과) 비슷한 종목을 찾지 못했어요. 이름을 다시 확인해 주세요.")
+                    continue
+                picked += st.pills(f"'{word}' 찾은 종목. 여러 개 눌러도 돼요", found, default=found[:1] if same or len(found) == 1 else None, selection_mode="multi", key=f"{me}_near_{no}_{word}") or []
+            picked = list(dict.fromkeys(picked))
             sec = st.selectbox("섹터", ["자동으로 고르기", *kinds], key=f"{me}_kind_{no}")
             if st.button("관심종목에 넣기", key=f"{me}_go_{no}", type="primary", disabled=not picked, use_container_width=True):
                 have, new = {x["code"] for x in items}, []
