@@ -2384,7 +2384,7 @@ def draw_chart(row, where="my", token=""):
     money = lambda v: f"${v:,.2f}" if usd else f"{v:,.0f}원"
     key = hashlib.md5(f"{where}_{row['code']}".encode()).hexdigest()[:10]
     avg = round(float(row.get("avg") or 0), 4 if usd else 0)
-    frame(CHART_PAGE.replace("__KEY__", key).replace("__AVG__", f"{avg:.4f}").replace("__DEC__", "2" if usd else "0").replace("__MODE__", "a" if "light" in where and where.endswith(("_see", "_one")) else "g" if "light" in where else "y" if where in ("yang", "uyang") else "n" if where in ("eum", "ueum") else "b" if where in ("bb3", "ubb3", "bb3b", "ubb3b") else "").replace("__TOK__", token), 706)
+    frame(CHART_PAGE.replace("__KEY__", key).replace("__AVG__", f"{avg:.4f}").replace("__DEC__", "2" if usd else "0").replace("__MODE__", "a" if where.startswith(("watch", "uwatch")) or "light" in where and where.endswith(("_see", "_one")) else "g" if "light" in where else "y" if where in ("yang", "uyang") else "n" if where in ("eum", "ueum") else "b" if where in ("bb3", "ubb3", "bb3b", "ubb3b") else "").replace("__TOK__", token), 706)
     chart_feed(row["code"], key)
     tip = ("분봉은 한국 시간이에요. " if usd else "") + "음양의 황금색 화살표는 양선이 음선을 위로 통과한 날이에요. BB3와 신음양의 빨강 화살표는 MACD 골든크로스, 신음양의 초록 화살표는 주가가 25일 전 볼린저 상한선(18일)을 위(▲)나 아래(▼)로 통과한 날이에요. 가자의 선은 올라가는 동안 초록, 내려가는 동안 빨강이고, 화살표는 색이 바뀐 날이에요. 그 아래 막대는 3중 EMA 오실레이터로, 0보다 크면 오름세예요. 추세는 같은 선을 13일 오른쪽으로 옮긴 것이라 앞으로 13일의 선까지 미리 나와요. 추세의 노랑 ▲는 진입 타점(먼저달려가 과열로 막 들어가고, 주가가 선 위이고, 신호등이 초록), 파랑 ▼는 신호등이 빨강으로 바뀐 날이에요. 종합은 신호등이 초록이고 음양도 켜지면 노랑 ▲로 켜지고, 신호등이 빨강이 되면 파랑 ▼로 꺼져요. 켜진 동안 선이 초록이에요. 시장이 120일 평균 위인지는 신음양의 신호등에서 봐 주세요. 오늘 색은 장이 끝나야 정해져요. 두 손가락으로 벌리면 커지고, 옆으로 밀면 예전 차트가 나와요."
     if sig is None or df["signal"].isna().all():
@@ -2581,6 +2581,7 @@ def solo_view():
             with keyed(f"solo_next_{at}"):
                 st.button(f"다음 › {at + 1}/{len(items)}", key=f"solo_next_go_{at}", on_click=solo_next)
         solo_head(x)
+        watch_star(x)
         draw_chart(x, solo["where"], solo["id"])
     if len(items) > 1:  # 다음 차트를 미리 받아 둠
         code = items[(at + 1) % len(items)]["code"]
@@ -2744,7 +2745,7 @@ def result_cards(where, rows, limit=60):
         with keyed(f"card_{where}_{x['code']}"):
             st.markdown(f"<div style='display:flex;justify-content:space-between;gap:8px;padding:10px 2px'>"
                         f"<div style='min-width:0'><div style='font-size:17px;font-weight:700'>{html.escape(x['name'])} <span style='font-size:13px;opacity:.6'>차트 ›</span></div>"
-                        f"<div style='font-size:13px;opacity:.85'>{sector_tag(x['code'])}{html.escape(x['sub'])}</div>"
+                        f"<div style='font-size:13px;opacity:.85'>{'' if where.startswith(('watch', 'uwatch')) else sector_tag(x['code'])}{html.escape(x['sub'])}</div>"
                         + (f"<div style='font-size:12.5px;opacity:.65'>{html.escape(x['sub2'])}</div>" if x.get("sub2") else "") + f"</div>"
                         f"<div style='text-align:right;white-space:nowrap'><div style='font-size:17px;font-weight:700'>{price}</div>"
                         f"<div style='font-size:14px;font-weight:600;color:{color(x['pct'])}'>{'' if x.get('none') else f"{x['pct']:+.2f}%"}</div></div></div>", unsafe_allow_html=True)
@@ -4902,7 +4903,7 @@ def my_stocks_tab():
     way_button(False)
     change_password()
 
-MENU = ["내 주식", "실시간 조회", "수급", "BB3+MACD", "음양", "신음양", "급등", "거래대금"]
+MENU = ["내 주식", "관심종목", "실시간 조회", "수급", "BB3+MACD", "음양", "신음양", "급등", "거래대금"]
 
 @st.cache_resource
 def name_box(us):
@@ -4971,6 +4972,224 @@ def search_box(us):
     with keyed(f"search_{'us' if us else 'kr'}"):
         st.fragment(search_pick, run_every=None if ready else 4)(us)
 
+# ═══════════════════════════════════════════════════════════
+#   관심종목: 섹터별로 나눠 보고 실시간 시세와 종합 신호를 같이 봄
+# ═══════════════════════════════════════════════════════════
+WATCH_SECTORS = {
+    "2차전지": "LG에너지솔루션|삼성SDI|포스코퓨처엠|에코프로비엠|에코프로|SKC|엘앤에프|이수스페셜티케미컬|롯데에너지머티리얼즈|에코프로머티|대주전자재료|코스모신소재|나노신소재|비츠로셀|후성|SK아이이테크놀로지|삼아알미늄|레이크머티리얼즈|LS머트리얼즈|세방전지|피엔티|금양|포스코엠텍|에코프로에이치엔|솔루스첨단소재|천보|코스모화학|상신이디피|성일하이텍|이수화학|동화기업|필에너지|강원에너지|한농화성|신성에스티|덕산테코피아|미래나노텍|신흥에스이씨|이랜텍|엔켐|더블유씨피|켐트로스|조일알미늄|엠플러스|윤성에프앤씨|파워로직스|하나기술|원익피앤이|파워넷|티에스아이|탑머티리얼|레몬|이브이첨단소재|새빗켐|중앙첨단소재|에이프로|나라엠앤디|리튬포어스|피엔에이치테크|민테크|대보마그네틱|하이드로리튬",
+    "반도체": "삼성전자|SK하이닉스|SK스퀘어|한미반도체|주성엔지니어링|이수페타시스|리노공업|심텍|대덕전자|이오테크닉스|원익IPS|HPSP|피에스케이홀딩스|DB하이텍|피에스케이|ISC|원익홀딩스|한화비전|케이씨텍|한솔케미칼|테스|티씨케이|티에스이|솔브레인|코리아써키트|제주반도체|파두|고영|동진쎄미켐|유진테크|SFA반도체|하나마이크론|태성|와이씨|두산테스나|파크시스템스|테크윙|기가비스|티엘비|브이엠|엑시콘|코미코|솔브레인홀딩스|하나머티리얼즈|해성디에스|디아이|GST|선익시스템|샘씨엔에스|티에프이|에스앤에스텍|미코|에스에이엠티|예스티|원익QnC|프로텍|에프에스티|필옵틱스|이엔에프테크놀로지|네오셈|세미파이브|인텍플러스|엘티씨|네패스|매커스|가온칩스|뉴파워프라즈마|월덱스|LX세미콘|덕산하이메탈|한양디지텍|에스티아이|사피엔반도체|에이팩트|넥스틴|싸이맥스|엠케이전자|유니셈|디아이티|칩스앤미디어|에이디테크놀로지|한솔아이원스|오픈엣지테크놀로지|저스템|큐알티|펨트론|미래반도체|에이직랜드|미래산업|케이엔제이|LB세미콘|텔레칩스|아이티엠반도체|씨앤지하이테크|아나패스|퀄리타스반도체|어보브반도체|디엔에프|오로스테크놀로지|자람테크놀로지|제너셈|에이엘티|세미티에스|알파칩스|아이엠티|윈팩|러셀|시그네틱스|아이에스티이|한울반도체|램테크놀러지",
+    "전자부품·디스플레이": "삼성전기|LG전자|LG이노텍|LG디스플레이|서진시스템|제이앤티씨|성호전자|SFA|삼화콘덴서|비에이치|디케이티|KH바텍|덕산네오룩스|서울반도체|자화전자|타이거일렉|PI첨단소재|드림텍|광전자|PS일렉트로닉스|이녹스첨단소재|오킨스전자|엠씨넥스|파인엠텍|삼영전자|나무가|아모텍|AP시스템|모베이스전자|파트론|그린광학|아바코|제일일렉트릭|인터플렉스|아남전자|센서뷰|한국전자인증|빛샘전자|코아시아|아비코전자|피제이전자|써니전자|덕우전자|아진전자부품|상신전자|삼화전자|위너스일렉|캠시스|해성옵틱스|성우전자|성문전자|한국전자홀딩스",
+    "전기·전력": "두산에너빌리티|LS ELECTRIC|효성중공업|HD현대일렉트릭|한국전력|LS|가온전선|산일전기|대한전선|한전기술|일진전기|대한광통신|LS에코에너지|한전KPS|우리기술|비에이치아이|LS마린솔루션|대원전선|제룡전기|일진홀딩스|한전산업|보성파워텍|서호전기|우진|삼화전기|지투파워|데스틴파워|오르비텍|일진파워|티씨머티리얼즈|제룡산업|금양그린파워|계양전기|세명전기|금호전기|우진엔텍|선도전기|에너토크|광명전기|서전기전|피앤씨테크",
+    "에너지·신재생": "한화솔루션|OCI홀딩스|한국가스공사|씨에스윈드|두산퓨얼셀|SK가스|SK이터닉스|HD현대에너지솔루션|지역난방공사|비나텍|SK오션플랜트|SNT에너지|삼천리|E1|지엔씨에너지|OCI|SGC에너지|태웅|일진하이솔루스|서울가스|유니슨|대명에너지|신성이엔지|대성에너지|태양금속|범한퓨얼셀|메가스터디|경동도시가스|씨에스베어링|인천도시가스|삼기에너지솔루션즈|동국S&C|태양|지에스이|SH에너지화학|파루|에스에너지",
+    "자동차": "현대차|기아|현대모비스|현대오토에버|한국타이어앤테크놀로지|한온시스템|DN오토모티브|에스엘|HL만도|롯데렌탈|한국앤컴퍼니|금호타이어|현대위아|SNT모티브|한국단자|넥센타이어|KG모빌리티|성우하이텍|명신산업|HL홀딩스|서연이화|대원강업|화신|네오오토|피에이치에이|KG모빌리티플랫폼|DH오토넥스|서연|코리아에프티|모트렉스|도이치모터스|엠에스오토텍|삼보모터스|아진산업|인지컨트롤스|디와이피엔에프|에코플라스틱|센코|동원모빌리티|코닉오토메이션|새론오토모티브|우리산업|퓨런티어|상신브레이크|에이텍모빌리티|평화산업|KB오토시스|영화금속|DH오토리드|서진오토모티브|유라클|DH오토웨어|씨티알모빌리티|오토앤|성창오토텍",
+    "조선·해운": "HD현대중공업|HMM|HD한국조선해양|한화오션|삼성중공업|HD현대마린솔루션|팬오션|한화엔진|대한조선|HD현대마린엔진|HJ중공업|한국카본|태광|STX엔진|대한해운|성광벤드|세진중공업|하이록코리아|동성화인텍|현대힘스|흥아해운|인화정공|KSS해운|오리엔탈정공|조선내화|케이에스피|조선선재|일승|동방|삼영엠텍|디지틀조선|STX그린로지스",
+    "방산·우주": "한화에어로스페이스|한화시스템|한국항공우주|LIG디펜스앤에어로스페이스|현대로템|스피어|풍산|쎄트렉아이|에이치브이엠|인텔리안테크|SNT다이내믹스|아이쓰리시스템|엠앤씨솔루션|비츠로테크|퍼스텍|AP위성|이노스페이스|컨텍|대양전기공업|켄코아에어로스페이스|하나에어로|우주일렉트로|나라스페이스테크놀로지|제노코|루미르|빅텍|웨이비스|한일단조|휴니드|코츠테크놀로지|스페코",
+    "로봇·기계": "레인보우로보틱스|두산밥캣|HD건설기계|로보티즈|두산로보틱스|삼현|현대엘리베이터|에스피지|현대무벡스|신성델타테크|하이젠알앤엠|클로봇|휴림로봇|유일로보틱스|로보스타|SNT홀딩스|전진건설로봇|뉴로메카|에이엘로봇|엔젤로보틱스|에스비비테크|씨메스로보틱스|티로보틱스|유진로봇|빅웨이브로보틱스|메카로|한선엔지니어링|케이엔알시스템|스맥|진성티이씨|이랜시스|라온로보틱스|코스모로보틱스|나우로보틱스|삼익THK|티엑스알로보틱스|HT로보틱스|한진중공업홀딩스|화신정공|코윈로보틱스|세원정공|앤로보틱스|알에스오토메이션|대동|디와이파워|제닉스로보틱스|화천기계|아이로보틱스|피앤에스로보틱스|로보로보|엠엑스로보틱스|한신기계|화천기공|TPC로보틱스|제이스로보틱스|해성에어로보틱스|푸른로보틱스|탑엔지니어링|벡트로보틱스|에쓰씨엔지니어링|서암기계공업|포인트엔지니어링|오리엔트정공|참엔지니어링|LSK아이로봇|이삭엔지니어링|한국정밀기계",
+    "바이오·제약": "삼성바이오로직스|셀트리온|알테오젠|삼성에피스홀딩스|SK바이오팜|한미약품|유한양행|삼천당제약|보로노이|한미사이언스|HLB|한올바이오파마|에이비엘바이오|SK바이오사이언스|올릭스|펩트론|리가켐바이오|메지온|휴젤|파마리서치|셀트리온제약|에스티팜|케어젠|클래시스|디앤디파마텍|녹십자|네이처셀|에임드바이오|씨젠|HK이노엔|큐리옥스바이오시스템즈|프로티나|대웅제약|오스코텍|엘앤씨바이오|루닛|대웅|알지노믹스|코오롱티슈진|종근당|씨어스|큐리언트|차바이오텍|지투지바이오|보령|에스디바이오센서|동아제약|지아이이노베이션|리브스메드|현대바이오|코미팜|JW중외제약|명인제약|인바디|메디톡스|파미셀|온코닉테라퓨틱스|토모큐브|SFA넥셀|앱클론|에이프릴바이오|티앤엘|로킷헬스케어|바이오노트|삼양바이오팜|신풍제약|일동제약|페니트리움바이오|오름테라퓨틱|쓰리빌리언|부광약품|젬백스|메디포스트|덴티움|큐로셀|광동제약|동아에스티|원텍|서울바이오시스|HLB제약|유바이오로직스|툴젠|마크로젠|바이넥스|아이엠바이오로직스|바이오비쥬|신라젠|에스엠벡셀|유나이티드제약|바텍|엔케이젠바이오텍코리아|삼진제약|바디텍메드|에스바이오메딕스|휴메딕스|HLB생명과학|넥스트바이오메디컬|바이오니아|GC메디아이|인투셀|바이오플러스|HEM파마|현대약품|프레스티지바이오파마|인피니트헬스케어|와이바이오로직스|비보존 제약|환인제약|듀켐바이오|휴온스|강스템바이오텍|지씨셀|로젠|바이오다인|아스테라시스|대원제약|카나프테라퓨틱스|덕양에너젠|한스바이오메드|메디아나|대화제약|이연제약|삼일제약|이지바이오|엠에스바이오|동방메디컬|경동제약|대한약품|안트로젠|하나제약|동화약품|이수앱지스|아리바이오랩|안국약품|쎌바이오텍|일양약품|제일약품|바이오솔루션|압타바이오|소마젠|JW신약|영진약품|메드팩토|경보제약|티움바이오|삼성제약|메타바이오메드|현대바이오랜드|아리바이오홀딩스|뷰노|제일파마홀딩스|NH농우바이오|세운메디칼|파로스아이바이오|옵투스제약|시지메드텍|동구바이오제약|박셀바이오|이지케어텍|동성제약|엑세스바이오|HLB테라퓨틱스|제넥신|엘앤케이바이오|킵스파마|한국파마|위더스제약|티앤알바이오팹|이엔셀|아미코젠|삼아제약|선진뷰티사이언스|바이젠셀|신일제약|중앙백신|셀루메드|테라젠이텍스|프레스티지바이오로직스|차AI헬스케어|리메드|하이텍팜|부광유니파마|오가노이드사이언스|레메디|테라사이언스|아이큐어|바로팜|바이오톡스텍|테라뷰|인트론바이오|제이엘케이|SCL사이언스|인벤테라|대한뉴팜|삼익제약|팜젠사이언스|테고사이언스|씨티씨바이오|폴라리스AI파마|국제약품|바이오에프디엔씨|선바이오|싸이토젠|오상헬스케어|팬젠|종근당바이오|CMG제약|레이|옵티팜|신신제약|셀바이오휴먼텍|셀바스헬스케어|바이오스마트|고바이오랩|유유제약|츌립앤사이언스|HLB바이오스텝|화일약품|HLB제넥스|알피바이오|딥노이드|진양제약|제이투케이바이오|일신바이오|오리엔트바이오|CJ 바이오사이언스|원바이오젠|쿼드메디슨|인바이오젠|리센스메디컬|서린바이오|한컴라이프케어|엑시큐어하이트론|진바이오텍|유니온바이오메트릭스|셀로맥스사이언스|에이프로젠|에이치엘사이언스|카이노스메드|명문제약|유틸렉스|고려제약|경남제약|비씨월드제약|에이프로젠바이오로직스|레몬헬스케어|세니젠|제이피아이헬스케어|세종메디칼|프리시젼바이오|우리바이오|에스엘에스바이오|풍전약품|티에스넥스젠|알리코제약|콜마바이오텍|엔바이오니아|텔콘RF제약|바이오포트|티디에스팜|씨유메디칼|메타케어|우듬지팜|애드바이오텍|서울제약|신테카바이오|메디앙스|인바이오|루멘스바이오스|미디어젠|전진바이오팜|엔젠바이오|에스지헬스케어|라메디텍|크린앤사이언스|조아제약|케이바이오랩스|프롬바이오|베셀|바이오인프라|케이엠제약",
+    "화장품·패션": "에이피알|아모레퍼시픽|코스맥스|LG생활건강|영원무역|한국콜마|영원무역홀딩스|F&F|아모레퍼시픽홀딩스|실리콘투|미스토홀딩스|달바글로벌|코스메카코리아|펌텍코리아|F&F홀딩스|LF|브이티|네오팜|한섬|콜마홀딩스|신세계인터내셔날|제이에스코퍼레이션|일신방직|한세실업|애경산업|한국화장품제조|마녀공장|잇츠한불|콜마비앤에이치|씨앤씨인터내셔널|에이블씨엔씨|클리오|잉글우드랩|아이패밀리에스씨|토니모리|한국화장품|화승엔터프라이즈|오가닉티코스메틱|삐아|대한방직|뷰티스킨|본느|리더스코스메틱|패션플랫폼|신라섬유",
+    "인터넷·소프트웨어": "NAVER|삼성에스디에스|카카오|LG씨엔에스|안랩|포스코DX|NHN|다우기술|엔키화이트햇|NICE평가정보|다우데이타|케이아이엔엑스|엑스게이트|지니언스|코나아이|가비아|NHN KCP|카페24|노타|아이티센글로벌|한국정보인증|드림시큐리티|SOOP|쿠콘|나이스정보통신|롯데이노베이트|헥토파이낸셜|라온시큐어|슈어소프트테크|아이티켐|KG이니시스|지어소프트|셀바스AI|신세계 I&C|솔트룩스|갤럭시아머니트리|엠로|코난테크놀로지|KG에코솔루션|플리토|폴라리스오피스|에스피소프트|로체시스템즈|파수AI|효성ITX|HB솔루션|고려신용정보|핑거|샌즈랩|웹케시|이스트소프트|링크솔루션|와이투솔루션|현대이지웰|아이티센엔텍|탑런토탈솔루션|포커스에이아이|비트컴퓨터|폴라리스AI|마음AI|아이티센씨티에스|인지소프트|데이타솔루션|모델솔루션|SKAI|서울평가정보|싸이닉솔루션|알체라|한국컴퓨터|페이퍼코리아|대창솔루션|무림페이퍼|토탈소프트|액토즈소프트|씨케이솔루션|SGA솔루션즈|시큐레터|아이티센피엔에스|뉴엔AI|한싹|에이테크솔루션|인성정보|다이나믹솔루션|모니터랩|코어라인소프트|시선AI|사이냅소프트|시큐브|엠젠솔루션|소프트캠프|오브젠|한국첨단솔루션|지란지교시큐리티|영림원소프트랩|에이아이코리아|바이브컴퍼니|한국정보공학|한빛소프트|타임X AI|키네마스터|엠아이큐브솔루션|소프트센|비큐AI|아이티아이즈|에이전트AI|크라우드웍스|알파AI|투비소프트|모아데이타",
+    "게임·엔터": "크래프톤|하이브|NC|넷마블|에스엠|펄어비스|제일기획|JYP Ent.|시프트업|카카오게임즈|더블유게임즈|와이지엔터테인먼트|CJ ENM|스튜디오드래곤|CJ CGV|이노션|위메이드|넥슨게임즈|디어유|웹젠|네오위즈|컴투스|SBS|아이스크림미디어|SAMG엔터|키다리스튜디오|KT나스미디어|버킷스튜디오|데브시스터즈|고스트스튜디오|큐브엔터|쇼박스|대원미디어|엠게임|TJ미디어|디앤씨미디어|인크로스|조이시티|영화테크|초록뱀미디어|웨이브일렉트로|컴투스홀딩스|SM C&C|KT지니뮤직|피스피스스튜디오|팬스타엔터프라이즈|NEW|자이언트스텝|에프엔씨엔터|팬엔터테인먼트|스튜디오쏠쏠|스튜디오미르|콘텐트리중앙|키이스트|스튜디오삼익|블리츠웨이엔터테인먼트|덱스터|우리엔터프라이즈|티엔엔터테인먼트|에이스토리|밸로프",
+    "금융": "삼성생명|KB금융|신한지주|하나금융지주|삼성화재|메리츠금융지주|우리금융지주|기업은행|미래에셋증권|DB손해보험|카카오뱅크|NH투자증권|한국금융지주|삼성증권|키움증권|삼성카드|카카오페이|JB금융지주|BNK금융지주|현대해상|한화생명|미래에셋생명|서울보증보험|iM금융지주|코리안리|신영증권|케이뱅크|미래에셋벤처투자|대신증권|한화투자증권|한화손해보험|교보증권|롯데손해보험|유안타증권|아주IB투자|부국증권|인카금융서비스|현대차증권|SK증권|DB증권|유진투자증권|우리기술투자|제주은행|LS증권|스틱인베스트먼트|한양증권|한국자산신탁|다올투자증권|한국토지신탁|한국캐피탈|DSC인베스트먼트|흥국화재|SV인베스트먼트|유화증권|푸른저축은행|경동인베스트|LB인베스트먼트|스톤브릿지벤처스|상상인증권|에이티넘인베스트|HB인베스트먼트|SBI인베스트먼트|TS인베스트먼트|코리아에셋투자증권|대성창투|큐캐피탈|메이슨캐피탈|에스케이증권제14호기업인수목적",
+    "화학·정유": "LG화학|SK이노베이션|S-Oil|KCC|금호석유화학|롯데케미칼|효성티앤씨|코오롱인더|태광산업|롯데정밀화학|HS효성첨단소재|SK케미칼|미원에스씨|미원상사|대한유화|한국쉘석유|TKG휴켐스|애경케미칼|유니드|남해화학|미원화학|국도화학|송원산업|율촌화학|KPX케미칼|HS효성|LX하우시스|미창석유|동성케미컬|경농|티케이케미칼|노루페인트|진양화학|흥구석유|한솔홀딩스|미원홀딩스|효성화학|한국석유|그린케미칼|진양폴리|영보화학|태경비케이|동일고무벨트|제이씨케미칼|태경케미컬|조비|조광페인트|보원케미칼|한일화학|에스폴리텍",
+    "철강·소재": "POSCO홀딩스|고려아연|포스코인터내셔널|현대제철|세아베스틸지주|LX인터내셔널|DK센텔리안|제이에스링크|동원시스템즈|영풍|세아제강지주|풍산홀딩스|동국제강|KG스틸|고려제강|한국철강|세아제강|대한제강|TCC스틸|포스코스틸리온|넥스틸|삼미금속|현대비앤지스틸|KBI메탈|휴스틸|대창단조|한국주철관|노바텍|동국씨엠|남선알미늄|이구산업|금강철강|황금에스티|NI스틸|대창|신스틸|아주스틸|에스와이스틸텍|DSR제강|삼현철강|한일철강|동일금속|하이스틸|피제이메탈|경남스틸|서원|포메탈|유니온머티리얼|문배철강|대창스틸|대양금속|서연탑메탈|부국철강|화인베스틸|대동스틸|동일제강|한주라이트메탈|대호특수강|동일스틸럭스|대동금속|대원화성",
+    "건설": "삼성E&A|현대건설|대우건설|GS건설|DL이앤씨|IPARK현대산업개발|한일시멘트|경동나비엔|한샘|삼표시멘트|태영건설|금호건설|아이에스동서|서희건설|아세아시멘트|자이에스앤디|계룡건설|삼부토건|코오롱글로벌|한미글로벌|동원개발|성신양회|도화엔지니어링|국보디자인|동부건설|한신공영|SG|아이앤씨|KCC건설|HS화성|현대리바트|에스와이|HL D&I|블랙야크아이앤씨|까뮤이앤씨|서한|삼호개발|남광토건|동신건설|일성건설|특수건설|유신|희림|남화토건|케이앤에스아이앤씨|SGC E&C|우원개발|상지건설|블루산업개발|신원종합개발|KD|범양건영",
+    "음식료": "KT&G|삼양식품|오리온|CJ제일제당|동서|농심|동원산업|오리온홀딩스|하림지주|오뚜기|롯데웰푸드|하이트진로|롯데칠성|빙그레|현대그린푸드|대상|농심홀딩스|삼양사|삼양홀딩스|대상홀딩스|풀무원|이지홀딩스|수산인더스트리|하림|매일유업|CJ프레시웨이|남양유업|대한제당|사조대림|무학|교촌에프앤비|사조산업|선진|현대사료|노바렉스|대한제분|사조씨푸드|에스앤디|해태제과식품|팜스토리|샘표식품|수산세보틱스|샘표|팜스코|크라운제과|한일사료|수산아이앤티|CJ씨푸드|국순당|푸드웰|서울식품|삼진식품|윙입푸드|마니커|보해양조|푸드나무|체리부로|동원수산|우양|대산F&B",
+    "유통·생활": "코웨이|에스원|강원랜드|신세계|BGF리테일|현대지에프홀딩스|롯데쇼핑|이마트|GS리테일|현대백화점|호텔신라|SK네트웍스|쿠쿠홀딩스|파라다이스|롯데관광개발|BGF|쿠쿠홈시스|메가스터디교육|하나투어|GKL|신대양제지|아이센스|광주신세계|아세아제지|골프존|모두투어|한솔제지|지누스|롯데하이마트|대림제지|한국가구|한국제지|웅진씽크빅|비상교육|신일전자|노랑풍선|삼정펄프|스마트레이더시스템|대교|깨끗한나라|이월드|위닉스|참좋은여행|모나리자|한창제지|대구백화점",
+    "통신": "SK텔레콤|KT|LG유플러스|RFHIC|케이엠더블유|RF머트리얼즈|쏠리드|삼지전자|오이솔루션|빛과전자|한국정보통신|옵티코어|에치에프알|LS네트웍스|AJ네트웍스|스카이라이프|유비쿼스|에이스테크|우리넷|세종텔레콤|RF시스템즈|다산네트웍스|LG헬로비전|코위버|머큐리|와이어블|이상네트웍스|서울전자통신|대신정보통신|기산텔레콤|삼화네트웍스",
+    "운송·항공": "현대글로비스|한진칼|대한항공|아시아나항공|CJ대한통운|제주항공|진에어|한국공항|천일고속|에어부산|한진|트리니티항공|세방|세나테크놀로지|선광|KCTC|동양고속|글로벌테크놀로지|한솔로지스틱스|아이빔테크놀로지|인터지스|케이피항공산업|하이즈항공|티웨이홀딩스|로지시스|유진테크놀로지",
+    "리츠·부동산": "맥쿼리인프라|SK리츠|KB발해인프라|롯데리츠|한화리츠|신한알파리츠|ESR켄달스퀘어리츠|맵스리얼티|삼성FN리츠|코람코라이프인프라리츠|제이알글로벌리츠|신한서부티엔디리츠|해성산업|이지스밸류플러스리츠|KB스타리츠|대신밸류리츠|디앤디플랫폼리츠|이리츠코크렙|SK디앤디|NH올원리츠|이지스레지던스리츠|NH프라임리츠|케이탑리츠|미래에셋맵스리츠|신한글로벌액티브리츠|미래에셋글로벌리츠|마스턴프리미어리츠",
+    "지주회사": "삼성물산|SK|LG|HD현대|두산|GS|한화|CJ|롯데지주|효성|SK디스커버리|HDC|DL|LX홀딩스|한화머시너리앤서비스홀딩스|세아홀딩스|한일홀딩스|녹십자홀딩스|심텍홀딩스|골프존홀딩스|KISCO홀딩스|아세아|KPX홀딩스|동국홀딩스|유수홀딩스|코오롱|JW홀딩스|KG케미칼|노루홀딩스|진양홀딩스|종근당홀딩스|CR홀딩스|엘브이엠씨홀딩스|하이트진로홀딩스|한세예스24홀딩스|아이디스홀딩스|유비쿼스홀딩스|매일홀딩스|네오위즈홀딩스|현대코퍼레이션홀딩스|대성홀딩스|웅진|AK홀딩스|CS홀딩스|티와이홀딩스|성창기업지주|크라운해태홀딩스|더네이쳐홀딩스|이건홀딩스|일동홀딩스|신송홀딩스|SJM홀딩스|지구홀딩스|평화홀딩스|제이스코홀딩스|우리산업홀딩스|큐로홀딩스|비케이홀딩스|KC그린홀딩스"}
+WATCH_US = {"반도체": "NVDA AVGO AMD TSM MU ASML INTC QCOM ARM SMH SOXX SOXL AMAT LRCX KLAC MRVL TXN", "인터넷·소프트웨어": "AAPL MSFT GOOGL GOOG AMZN META PLTR ORCL CRM NFLX ADBE NOW SNOW CRWD IBM IONQ", "자동차": "TSLA GM F TM", "바이오·제약": "LLY JNJ PFE NVO MRK ABBV UNH AMGN", "금융": "BRK/B JPM V MA BAC GS MS COIN HOOD", "에너지·신재생": "XOM CVX GEV VST CEG OKLO SMR FSLR", "음식료": "KO PEP MCD MO", "유통·생활": "WMT COST SBUX NKE DIS HD", "방산·우주": "LMT RTX NOC RKLB SPCX BA", "리츠·부동산": "O AMT PLD VICI"}
+WATCH_KINDS = [*WATCH_SECTORS, "ETF", "기타"]
+
+@st.cache_resource
+def watch_names():
+    return {flat(n): g for g, names in WATCH_SECTORS.items() for n in names.split("|")}, {t: g for g, v in WATCH_US.items() for t in v.split()}
+
+def watch_sector(code, name):
+    """종목의 섹터. 모르면 증권사가 정한 업종, 그것도 없으면 기타"""
+    kr, usa = watch_names()
+    if ":" in code:
+        sym = code.split(":")[-1]
+        return usa.get(sym) or ("ETF" if re.search(r"ETF|FUND|TRUST|일드맥스|S&P|나스닥|커버드콜|국채|\([A-Z]{3,5}\)$", name.upper()) else "기타")
+    if re.match(r"(TIGER|KODEX|ACE|RISE|SOL|PLUS|HANARO|KIWOOM|KOSEF|TIMEFOLIO|1Q)\s", name.upper()):
+        return "ETF"
+    return kr.get(flat(name)) or sector_info(code)[0] or "기타"
+
+@st.cache_resource
+def watch_box():
+    return {"list": None, "lights": {}, "busy": False, "tried": 0.0, "lock": threading.Lock()}
+
+def watch_load():
+    """[{code, name, sec, want, memo}]"""
+    load_rows()
+    state, box = store_state(), watch_box()
+    if box["list"] is None:
+        files = _github("GET", f"/gists/{state['id']}")["files"] if state["id"] else {}
+        try:
+            box["list"] = json.loads(_box().decrypt(files["watch.txt"]["content"].encode())) if "watch.txt" in files else []
+        except StoreError:
+            raise
+        except Exception:
+            raise StoreError("저장된 관심종목을 열지 못했어요. 잠시 뒤 다시 해 주세요.")
+    return [dict(x) for x in box["list"]]
+
+def watch_save(items):
+    if not store_state()["id"]:
+        save_rows(load_rows()[0])
+    box = watch_box()
+    with box["lock"]:
+        text = _box().encrypt(json.dumps(items, ensure_ascii=False).encode()).decode()
+        _github("PATCH", f"/gists/{store_state()['id']}", json={"files": {"watch.txt": {"content": text}}})
+        box["list"] = items
+
+def watch_put(items, message):
+    try:
+        watch_save(items)
+    except StoreError as e:
+        st.error(str(e))
+        return
+    st.session_state.update(watch_said=message, watch_no=st.session_state.get("watch_no", 0) + 1)
+    st.rerun()
+
+def watch_lights(codes):
+    """{코드: 종합 신호}. 가진 것을 바로 돌려주고 오래된 것은 뒤에서 새로 계산"""
+    box = watch_box()
+    old = [c for c in codes if time.time() - box["lights"].get(c, (0, None))[0] > 900]
+    with box["lock"]:
+        start = old and not box["busy"] and time.time() - box["tried"] > 5
+        if start:
+            box.update(busy=True, tried=time.time())
+    if start:
+        def work():
+            try:
+                client = get_kis_client()
+                if client.authenticate():
+                    for c in old:
+                        rows = share_chart(client, c)
+                        if rows:
+                            box["lights"][c] = (time.time(), light_one(rows) or {})
+                        time.sleep(0.06)
+            finally:
+                box["busy"] = False
+        threading.Thread(target=work, daemon=True).start()
+    return {c: box["lights"][c][1] for c in codes if c in box["lights"]}
+
+def watch_star(x):
+    """차트 화면의 관심종목 넣기·빼기 단추. 비밀번호를 넣은 사람에게만 보임"""
+    if not GIST_TOKEN or st.session_state.get("my_ok") != login_box()["round"]:
+        return
+    try:
+        items = watch_load()
+    except StoreError:
+        return
+    have = any(y["code"] == x["code"] for y in items)
+    if st.button("★ 관심종목에서 빼기" if have else "☆ 관심종목에 넣기", key=f"star_{x['code']}"):
+        try:
+            watch_save([y for y in items if y["code"] != x["code"]] if have else items + [{"code": x["code"], "name": x["name"], "sec": watch_sector(x["code"], x["name"]), "want": 0, "memo": ""}])
+        except StoreError as e:
+            st.error(str(e))
+            return
+        st.rerun()
+
+@st.fragment(run_every=5)
+def watch_list(us):
+    me = "uwatch" if us else "watch"
+    try:
+        items = [x for x in watch_load() if (":" in x["code"]) == us]
+    except StoreError as e:
+        st.warning(str(e))
+        return
+    if not items:
+        st.info("아직 관심종목이 없어요. 위에서 종목을 골라 넣어 보세요. 차트 화면의 ☆ 단추로도 넣을 수 있어요.")
+        return
+    count = {}
+    for x in items:
+        count[x["sec"]] = count.get(x["sec"], 0) + 1
+    order = sorted(count, key=lambda g: (-count[g], WATCH_KINDS.index(g) if g in WATCH_KINDS else 99))
+    pick = "전체"
+    if len(order) > 1:
+        pick = st.pills("섹터", ["전체", *order], default="전체", key=f"{me}_sec", format_func=lambda g: f"{g} {len(items) if g == '전체' else count.get(g, 0)}", label_visibility="collapsed") or "전체"
+    codes = tuple(x["code"] for x in items)
+    prices, lights = live_prices(codes, me) or {}, watch_lights(codes)
+    rows = []
+    for x in items:
+        p, y = prices.get(x["code"], (None, 0))[0], lights.get(x["code"])
+        usd = ":" in x["code"]
+        money = lambda v: f"${v:,.2f}" if usd else f"{v:,.0f}원"
+        sign = "신호 확인 중" if y is None else f"{LAMPS[y['lamp']]} 종합 {'켜짐' if y['one'] else '꺼짐'} {y['one_days']}일째" if y and y["one_days"] else "신호 자료 부족"
+        if y and y.get("one") and y["one_days"] <= 3:
+            sign = f"⭐ 종합이 막 켜짐 ({y['one_days']}일째)"
+        want = x.get("want") or 0
+        goal = "" if not want else f"원하는 가격 {money(want)}" + ("" if not p else " 도착 ★" if p["price"] <= want else f", {(1 - want / p['price']) * 100:.1f}% 더 내려야")
+        rows.append({"code": x["code"], "name": x["name"], "sec": x["sec"], "price": p["price"] if p else 0, "pct": p["pct"] if p else 0, "none": not p, "sub": sign, "sub2": " · ".join(t for t in (goal, x.get("memo")) if t)})
+    for g in order:
+        if pick in ("전체", g):
+            part = [x for x in rows if x["sec"] == g]
+            st.markdown(f"##### {g} ({len(part)})")
+            result_cards(f"{me}_{WATCH_KINDS.index(g) if g in WATCH_KINDS else hashlib.md5(g.encode()).hexdigest()[:5]}", part, 100)
+
+def watch_tab(us=False):
+    if not GIST_TOKEN:
+        st.info("종목을 앱에 저장하도록 설정하면 쓸 수 있어요.")
+        return
+    if not login("uwatch" if us else "watch"):
+        return
+    me, no = "uwatch" if us else "watch", st.session_state.get("watch_no", 0)
+    said = st.session_state.pop("watch_said", None)
+    if said:
+        st.toast(said)  # 화면에 자리를 차지하지 않게. 칸이 밀리면 펼친 곳이 접힘
+    try:
+        items = watch_load()
+    except StoreError as e:
+        st.warning(str(e))
+        return
+    mine = [x for x in items if (":" in x["code"]) == us]
+    names = search_names(us)
+    kinds = [*WATCH_KINDS, *dict.fromkeys(x["sec"] for x in items if x["sec"] not in WATCH_KINDS)]
+    with st.expander("➕ 관심종목 추가", expanded=not mine):
+        if not names:
+            st.caption("종목 이름을 준비하는 중이에요. 몇 초 뒤에 메뉴의 관심종목을 다시 눌러 주세요.")
+        else:
+            picked = st.multiselect("종목 (여러 개 골라도 돼요)", names, key=f"{me}_add_{no}", placeholder="이름을 적고 고르세요")
+            sec = st.selectbox("섹터", ["자동으로 고르기", *kinds], key=f"{me}_kind_{no}")
+            if st.button("관심종목에 넣기", key=f"{me}_go_{no}", type="primary", disabled=not picked, use_container_width=True):
+                have, new = {x["code"] for x in items}, []
+                for text in picked:
+                    code, name = search_code(us, text)
+                    name = re.sub(r"\s*\([A-Z]+\)$", "", name) if us else name
+                    if code not in have:
+                        new.append({"code": code, "name": name, "sec": watch_sector(code, text.rsplit(" · ", 1)[0]) if sec == "자동으로 고르기" else sec, "want": 0, "memo": ""})
+                if new:
+                    watch_put(items + new, f"{len(new)}종목을 넣었어요. " + ", ".join(f"{x['name']}({x['sec']})" for x in new[:5]))
+                else:
+                    st.info("이미 관심종목에 있어요.")
+    if mine:
+        with st.expander("✏️ 섹터·가격 고치기, 빼기"):
+            i = st.selectbox("종목", range(len(mine)), format_func=lambda i: f"{mine[i]['name']} ({mine[i]['sec']})", key=f"{me}_ed_{no}")
+            x = mine[i]
+            with st.form(f"{me}_form_{no}_{i}", border=False):
+                sec = st.selectbox("섹터", kinds, index=kinds.index(x["sec"]))
+                own = st.text_input("없는 섹터면 직접 적기", max_chars=15, placeholder="예: 양자컴퓨터").strip()
+                want = st.text_input(f"사고 싶은 가격 ({'달러' if us else '원'})", f"{x['want']:,.{2 if us else 0}f}" if x.get("want") else "", placeholder="안 적어도 돼요")
+                memo = st.text_input("메모", x.get("memo", ""), max_chars=60)
+                save = st.form_submit_button("저장", type="primary", use_container_width=True)
+            if save:
+                num = re.sub(r"[^0-9.]", "", want)
+                try:
+                    num = float(num) if num else 0
+                except ValueError:
+                    num = None
+                if num is None:
+                    st.error("가격을 숫자로 적어 주세요.")
+                else:
+                    watch_put([{**y, "sec": own or sec, "want": num, "memo": memo.strip()} if y["code"] == x["code"] else y for y in items], f"{x['name']}: 고쳤어요")
+            if st.button("관심종목에서 빼기", key=f"{me}_ex_{no}_{i}", use_container_width=True):
+                watch_put([y for y in items if y["code"] != x["code"]], f"{x['name']}: 관심종목에서 뺐어요")
+    watch_list(us)
+    if mine:
+        st.caption("시세는 5초마다 바뀌어요. 종합 신호는 마지막으로 장이 끝난 날 기준이고, 시장이 120일 평균 위인지는 신음양의 신호등에서 봐 주세요. 종목을 누르면 차트가 나와요.")
+
 @st.fragment
 def country(us):
     """한국, 미국 화면. 아래 메뉴에서 고른 것만 그림"""
@@ -4982,7 +5201,9 @@ def country(us):
             st.session_state[key + "_was"] = st.session_state[key]
         pick = st.pills("메뉴", [m for m in MENU if m != "수급" or not us], default=MENU[0], key=key, label_visibility="collapsed", on_change=keep)
     search_box(us)
-    if pick == "실시간 조회":
+    if pick == "관심종목":
+        watch_tab(us)
+    elif pick == "실시간 조회":
         hot_tab(us)
     elif pick == "수급":
         flow_tab()
