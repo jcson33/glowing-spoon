@@ -2788,6 +2788,26 @@ def nothing(client):
 US_COLS = [("name", "종목명"), ("code", "코드"), ("price", "현재가(달러)"), ("pct", "등락률(%)"), ("amount", "거래대금(달러)")]
 BASE_COLS = [("name", "종목명"), ("code", "코드"), ("price", "현재가"), ("pct", "등락률(%)"), ("amount", "거래대금(원)")]
 
+def chase_risk(rows, pct):
+    """급등한 날 따라 사면 특히 나빴던 까닭들. rows는 오늘까지의 일봉, pct는 오늘 등락률(%). 차트를 못 받았으면 아는 것만"""
+    why = ["상한가"] if pct >= 29 else []
+    if not rows or len(rows) < 41:
+        return why
+    close, vol = pd.Series([x["close"] for x in rows], dtype=float), [x.get("vol") or 0 for x in rows]
+    mean = sum(vol[-21:-1]) / 20
+    if mean > 0 and vol[-1] >= mean * 20:
+        why.append(f"거래량 {vol[-1] / mean:.0f}배")
+    many = int((close.pct_change().iloc[-21:-1] >= 0.1).sum())
+    if many >= 4:
+        why.append(f"한 달에 급등 {many + 1}번")
+    line = close
+    for _ in range(3):
+        line = line.ewm(span=12, adjust=False).mean()
+    far = (close.iloc[-1] / line.iloc[-1] - 1) * 100
+    if far > 20:
+        why.append(f"종합선보다 {far:.0f}% 위")
+    return why
+
 @st.fragment
 def gain_tab(us=False):
     me = "ugain" if us else "gain"
@@ -2809,6 +2829,13 @@ def gain_tab(us=False):
             for x in top:  # 거래대금 순위에 있으면 정확한 값으로 바꿈
                 if x["pct"] >= threshold:
                     found[x["code"]] = x
+            if found and not us:
+                bar = st.progress(0.0, "따라 사도 되는지 살펴보는 중...")
+                for i, x in enumerate(sorted(found.values(), key=lambda x: -x["pct"])[:60]):
+                    bar.progress((i + 1) / min(len(found), 60), f"따라 사도 되는지 살펴보는 중: {x['name']}")
+                    days = share_chart(client, x["code"])
+                    x.update(why=chase_risk(days, x["pct"]), seen=bool(days))
+                bar.empty()
             if not found and not top:
                 nothing(client)
             else:
@@ -2822,7 +2849,24 @@ def gain_tab(us=False):
             st.caption(f"일부 조회가 실패해 빠진 종목이 있을 수 있어요: {got['error']}")
         for x in rows:
             x["sub"] = f"거래대금 {'' if x['exact'] else '약 '}{trade_amount(x)}"
-        result_cards(me, rows)
+            if x.get("why"):
+                x["sub2"] = "⚠️ 추격 금지: " + ", ".join(x["why"])
+            elif not us and not x.get("seen"):
+                x["sub2"] = "차트를 받지 못해 살펴보지 못했어요"
+        if us or not rows:
+            result_cards(me, rows)
+        else:
+            st.warning("급등주를 다음 날 따라 사는 것은 지난 10년 평균으로 **손해**였어요. 사는 목록이 아니라 어떤 섹터가 움직이는지 보는 목록이에요. 특히 **다음 날 아침 7% 넘게 뛰어 시작하면** 사지 마세요.")
+            calm, bad = [x for x in rows if not x.get("why")], [x for x in rows if x.get("why")]
+            if calm:
+                st.markdown(f"**바로 사지 말고 관심종목에 넣어 지켜보기 ({len(calm)})**")
+                result_cards(me, calm, line=rows)
+            if bad:
+                st.markdown(f"**⚠️ 추격 금지 ({len(bad)})**")
+                result_cards(f"{me}_no", bad, line=rows)
+            with st.expander("추격 금지는 어떻게 정하나요"):
+                st.markdown("2017~2026년에 하루 15% 넘게 오른 날 3만여 번에서, 다음 날 아침에 사서 10일 뒤 평균이 특히 나빴던 경우예요. (앞은 2017~2022년, 뒤는 2023~2026년)\n\n- **상한가**: -3.8%, -5.9%\n- **거래량이 20일 평균의 20배 넘음**: -3.4%, -4.3%\n- **앞 20거래일에 10% 넘게 오른 날이 네 번 이상**: -2.6%, -4.9%\n- **종합선보다 20% 넘게 위**: -2.5%, -3.4%\n\n"
+                            "여기에 걸리지 않은 종목도 평균은 +3.3%, -0.7%로, 최근에는 이익이 없었어요. 장중에는 거래량과 가격이 바뀌므로 장이 끝난 뒤에 보세요.")
         if rows:
             csv_button("미국급등" if us else "급등", rows, US_COLS if us else BASE_COLS)
 
