@@ -3707,10 +3707,11 @@ def keep_note(url):
     """화면을 닫아도 앱이 깨어 있는 동안 장중 3분마다 보냄"""
     me = sys._note_run = object()  # 코드를 새로 올리면 옛날 것은 멈춤
     def work():
+        first = True  # 처음 한 번은 장이 끝났어도 보냄. 관심종목만 보고 닫아도 자산노트에 합계가 가게
         while getattr(sys, "_note_run", None) is me:
-            time.sleep(180)
+            time.sleep(5 if first else 180)
             try:
-                if market_open() and getattr(sys, "_note_run", None) is me:
+                if (first or market_open()) and getattr(sys, "_note_run", None) is me:
                     rows = [dict(r) for r in load_rows()[0]]
                     prices = live_prices(tuple(sorted({r["code"] for r in rows if r["code"]}))) or {}
                     for r in rows:
@@ -3719,6 +3720,7 @@ def keep_note(url):
                         send_note(note_text(rows, load_money(), max(t for _, t in prices.values())))
             except Exception:
                 pass
+            first = False
     threading.Thread(target=work, daemon=True).start()
     return True
 
@@ -5199,6 +5201,10 @@ def watch_tab(us=False):
         return
     if not login("uwatch" if us else "watch"):
         return
+    if not us:  # 처음 화면이라 내 주식에서 하던 뒷일도 여기서 시작
+        keep_signs()
+        if NOTE_URL:
+            keep_note(NOTE_URL)
     me, no = "uwatch" if us else "watch", st.session_state.get("watch_no", 0)
     said = st.session_state.pop("watch_said", None)
     if said:
@@ -5269,9 +5275,9 @@ def country(us):
     with keyed(f"menu_{where}"):
         key = f"menu_pick_{where}"
         def keep():  # 고른 메뉴를 다시 눌러도 꺼지지 않게
-            st.session_state[key] = st.session_state[key] or st.session_state.get(key + "_was", "내 주식")
+            st.session_state[key] = st.session_state[key] or st.session_state.get(key + "_was", MENU[0])
             st.session_state[key + "_was"] = st.session_state[key]
-        pick = st.pills("메뉴", [m for m in MENU if m != "수급" or not us], default="내 주식", key=key, label_visibility="collapsed", on_change=keep)
+        pick = st.pills("메뉴", [m for m in MENU if m != "수급" or not us], default=MENU[0], key=key, label_visibility="collapsed", on_change=keep)
     search_box(us)
     if pick == "관심종목":
         watch_tab(us)
