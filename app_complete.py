@@ -2389,7 +2389,8 @@ def draw_chart(row, where="my", token=""):
     avg = round(float(row.get("avg") or 0), 4 if usd else 0)
     frame(CHART_PAGE.replace("__KEY__", key).replace("__AVG__", f"{avg:.4f}").replace("__DEC__", "2" if usd else "0").replace("__MODE__", "a" if where.startswith(("watch", "uwatch")) or "light" in where and where.endswith(("_see", "_one")) else "g" if "light" in where else "y" if where in ("yang", "uyang") else "n" if where in ("eum", "ueum") else "b" if where in ("bb3", "ubb3", "bb3b", "ubb3b") else "").replace("__TOK__", token), 706)
     chart_feed(row["code"], key)
-    tip = ("분봉은 한국 시간이에요. " if usd else "") + "음양의 황금색 화살표는 양선이 음선을 위로 통과한 날이에요. BB3와 신음양의 빨강 화살표는 MACD 골든크로스, 신음양의 초록 화살표는 주가가 25일 전 볼린저 상한선(18일)을 위(▲)나 아래(▼)로 통과한 날이에요. 가자의 선은 올라가는 동안 초록, 내려가는 동안 빨강이고, 화살표는 색이 바뀐 날이에요. 그 아래 막대는 3중 EMA 오실레이터로, 0보다 크면 오름세예요. 추세는 같은 선을 13일 오른쪽으로 옮긴 것이라 앞으로 13일의 선까지 미리 나와요. 추세의 노랑 ▲는 진입 타점(먼저달려가 과열로 막 들어가고, 주가가 선 위이고, 신호등이 초록), 파랑 ▼는 신호등이 빨강으로 바뀐 날이에요. 종합은 신호등이 초록이고 음양도 켜지면 노랑 ▲로 켜지고, 신호등이 빨강이 되면 파랑 ▼로 꺼져요. 켜진 동안 선이 초록이에요. 시장이 120일 평균 위인지는 신음양의 신호등에서 봐 주세요. 오늘 색은 장이 끝나야 정해져요. 두 손가락으로 벌리면 커지고, 옆으로 밀면 예전 차트가 나와요."
+    market_feed(key, usd)
+    tip = ("분봉은 한국 시간이에요. " if usd else "") + "음양의 황금색 화살표는 양선이 음선을 위로 통과한 날이에요. BB3와 신음양의 빨강 화살표는 MACD 골든크로스, 신음양의 초록 화살표는 주가가 25일 전 볼린저 상한선(18일)을 위(▲)나 아래(▼)로 통과한 날이에요. 가자의 선은 올라가는 동안 초록, 내려가는 동안 빨강이고, 화살표는 색이 바뀐 날이에요. 그 아래 막대는 3중 EMA 오실레이터로, 0보다 크면 오름세예요. 추세는 같은 선을 13일 오른쪽으로 옮긴 것이라 앞으로 13일의 선까지 미리 나와요. 추세의 노랑 ▲는 진입 타점(먼저달려가 과열로 막 들어가고, 주가가 선 위이고, 신호등이 초록), 파랑 ▼는 신호등이 빨강으로 바뀐 날이에요. 종합은 신호등이 초록이고 음양도 켜지면 노랑 ▲로 켜지고, 신호등이 빨강이 되면 파랑 ▼로 꺼져요. 켜진 동안 선이 초록이에요. 주황색은 이 종목의 120일 평균선이고, 시장이 120일선 위인지도 차트 왼쪽 위에 나와요. 오늘 색은 장이 끝나야 정해져요. 두 손가락으로 벌리면 커지고, 옆으로 밀면 예전 차트가 나와요."
     if sig is None or df["signal"].isna().all():
         st.caption(f"상장한 지 얼마 안 돼 가격이 {len(df)}일 치뿐이라 BB3와 MACD는 아직 다 나오지 않아요. {tip}")
         return
@@ -2436,6 +2437,7 @@ function calc(){bars=group();by={};const c=bars.map(b=>b.close),e1=ema(c,12),e2=
   ups=bars.filter((b,i)=>i&&b.e!=null&&bars[i-1].e!=null&&b.y>b.e&&bars[i-1].y<=bars[i-1].e&&b.close>b.y);
   // 가자: 종가를 12칸 지수평균으로 세 번 다듬은 선. 올라가면 초록, 내려가면 빨강
   const go=ema(ema(ema(c,12),12),12);goU=[];goD=[];let gd=0,gn=0;bars.forEach((b,i)=>{b.go=b.gd=null;if(!i)return;const d=go[i]>go[i-1]?1:go[i]<go[i-1]?-1:gd;if(i<35){gd=d;gn++;return}if(d!==gd){(d>0?goU:goD).push(b);gn=0}gd=d;gn++;b.go=go[i];b.gd=d;b.gn=gn});
+  let m120=0;bars.forEach((b,i)=>{m120+=b.close-(i>=120?c[i-120]:0);b.ma=i>=119?m120/120:null});  // 120칸 평균
   // 추세: 가자와 같은 3중 EMA를 색 없이 한 줄로, 13칸 오른쪽(미래)에 그림. 그래서 아직 오지 않은 13칸까지 선이 나옴
   bars.forEach((b,i)=>{b.tr=i>=48?go[i-13]:null;b.g0=go[i]});
   const tx=go.map((v,i)=>i?(v/go[i-1]-1)*100:0),ts=ema(tx,9);bars.forEach((b,i)=>{const ok=i>=35;b.tx=ok?tx[i]:null;b.ts=ok?ts[i]:null;b.tu=ok&&tx[i]>=tx[i-1]});
@@ -2462,13 +2464,13 @@ const ahead=(k='s',m=25,need=52)=>{const o=[],n=bars.length;let t=n?bars[n-1].ti
 const spot=i=>{const b=bars[i];if(!b||b.f==null||b.s==null)return null;if(b.close<Math.min(b.f,b.s))return [BLUE,'두 선 아래 주의'];if(b.f>b.s)return b.close<b.f?[BLUE,'검정선 깨짐']:b.close<=b.f*1.05&&bars.slice(Math.max(0,i-2),i+1).some(x=>x.f!=null&&x.low<=x.f*1.02)?[RED,'눌림목']:[RED,'상승 추세'];return ['var(--s)','기다림']};
 const vol=v=>v>=1e8?(v/1e8).toFixed(1)+'억':v>=1e4?(v/1e4).toFixed(1)+'만':Math.round(v)+'';
 // 외국인·기관·개인 순매수 수량. 차트에서 누른 날의 것이고, 아래 작은 글씨는 그날까지 5일을 더한 것
-let flows=[],flowText='';const shares=v=>(v>0?'+':v<0?'-':'')+(Math.abs(v)>=1e4?vol(Math.abs(v)):Math.abs(v).toLocaleString('ko-KR'));
+let flows=[],flowText='',calm={},calmText='';const shares=v=>(v>0?'+':v<0?'-':'')+(Math.abs(v)>=1e4?vol(Math.abs(v)):Math.abs(v).toLocaleString('ko-KR'));
 function flowBox(b){const e=$('f');if(!flows.length||!b)return;let i=unit==='d'?flows.findIndex(x=>x.d===b.time):flows.length-1;const late=unit==='d'&&b===bars[bars.length-1]&&i<0;if(late)i=flows.length-1;const q=flows[i],d5=q&&i>=4?flows.slice(i-4,i+1):null;
   e.innerHTML=[['외국인',0],['기관',1],['개인',2]].map(([t,k])=>{const v=q?q.v[k]:null;return `<div><span>${t}</span> <b style="color:${v>0?RED:v<0?BLUE:'inherit'}">${v==null?'-':shares(v)}</b><small>${q?(late||unit!=='d'?when(q.d).slice(5)+' · ':'')+(d5?'5일 '+shares(d5.reduce((a,x)=>a+x.v[k],0)):'주'):'최근 30일만'}</small></div>`}).join('')}
 function key(){for(const b of $('k').children)b.classList.toggle('on',b.dataset.k===mode)}
 function legend(b){b=b||bars[bars.length-1];if(!b){$('t').textContent=day()?'분봉을 불러오는 중이에요. 몇 초만 기다려 주세요.':'';for(let i=0;i<4;i++)$('n'+i).innerHTML='';return}const i=bars.indexOf(b),p=i>0?bars[i-1].close:b.open,r=(b.close/p-1)*100,x=(c,t,v)=>`<span style="color:${c}">${t}${v==null?'':' '+v}</span>`,f=v=>v==null?null:fmt(v),g=v=>v==null?null:v.toFixed(1);
   $('t').innerHTML=`<b>${fmt(b.close)}</b> <span style="color:${r>0?RED:r<0?BLUE:'inherit'};font-weight:700">${r>0?'+':''}${r.toFixed(2)}%</span> ${when(b.time).slice(typeof b.time==='number'?0:2)}<br>시 ${fmt(b.open)} 고 ${fmt(b.high)} 저 ${fmt(b.low)} 거래 ${vol(b.v)}`;
-  flowBox(b);$('n0').innerHTML=mode==='a'?(b.oa==null?x('var(--s)','종합: 자료가 모자라요'):x(b.oa?GREEN:'var(--s)',b.oa?'종합 켜짐':'종합 꺼짐',`${b.na}${{d:'일',w:'주',m:'달'}[unit]||'칸'}째`)+x(b.tx<=0?RED:b.tx>b.ts?GREEN:GOLD,'● 신호등')+x(b.y>b.e?GREEN:RED,'● 음양')+(inA.includes(b)?x(GOLD,'▲ 사는 자리'):outA.includes(b)?x(BLUE,'▼ 파는 자리'):'')):mode==='t'?x(MAC,'추세 12',f(b.tr))+(b.tr==null?'':b.close>b.tr?x(RED,'주가가 선 위'):x(BLUE,'주가가 선 아래'))+(hit.includes(b)?x(GOLD,'▲ 진입 타점'):out.includes(b)?x(BLUE,'▼ 팔 자리'):''):mode==='g'?(b.go==null?x('var(--s)','가자'):x(b.gd>0?GREEN:RED,'가자',f(b.go))+x(b.gd>0?GREEN:RED,`${b.gd>0?'오름':'내림'} ${b.gn}${{d:'일',w:'주',m:'달'}[unit]||'칸'}째`)):mode==='n'?x('var(--i)','음',f(b.f))+x(PINK,'양',f(b.s))+(spot(i)?x(...spot(i)):''):mode==='y'?x(YANG,'양',f(b.y))+x(EUM,'음',f(b.e)):x('#1fa971','BB3 하단',f(b.lo))+x('#f59e0b','5선')+x('#94a3b8','20선');
+  flowBox(b);$('n0').innerHTML=mode==='a'?(b.oa==null?x('var(--s)','종합: 자료가 모자라요'):x(b.oa?GREEN:'var(--s)',b.oa?'종합 켜짐':'종합 꺼짐',`${b.na}${{d:'일',w:'주',m:'달'}[unit]||'칸'}째`)+x(b.tx<=0?RED:b.tx>b.ts?GREEN:GOLD,'● 신호등')+x(b.y>b.e?GREEN:RED,'● 음양')+(inA.includes(b)?x(GOLD,'▲ 사는 자리'):outA.includes(b)?x(BLUE,'▼ 파는 자리'):'')+'<br>'+x(MAC,`120${{d:'일',w:'주',m:'달'}[unit]||'칸'}선`,b.ma==null?'자료 부족':f(b.ma))+(b.ma==null?'':b.close>b.ma?x(RED,'주가가 위'):x(BLUE,'주가가 아래'))+(k=>unit==='d'&&k!=null?x(k?RED:BLUE,`시장은 120일선 ${k?'위':'아래'}`):'')(calm[b.time]??(b===bars[bars.length-1]?calm.last:null))):mode==='t'?x(MAC,'추세 12',f(b.tr))+(b.tr==null?'':b.close>b.tr?x(RED,'주가가 선 위'):x(BLUE,'주가가 선 아래'))+(hit.includes(b)?x(GOLD,'▲ 진입 타점'):out.includes(b)?x(BLUE,'▼ 팔 자리'):''):mode==='g'?(b.go==null?x('var(--s)','가자'):x(b.gd>0?GREEN:RED,'가자',f(b.go))+x(b.gd>0?GREEN:RED,`${b.gd>0?'오름':'내림'} ${b.gn}${{d:'일',w:'주',m:'달'}[unit]||'칸'}째`)):mode==='n'?x('var(--i)','음',f(b.f))+x(PINK,'양',f(b.s))+(spot(i)?x(...spot(i)):''):mode==='y'?x(YANG,'양',f(b.y))+x(EUM,'음',f(b.e)):x('#1fa971','BB3 하단',f(b.lo))+x('#f59e0b','5선')+x('#94a3b8','20선');
   $('n1').innerHTML=mode==='g'?(b.tx==null?x('var(--s)','3중 EMA 오실레이터 12'):x(b.tu?GREEN:RED,'오실레이터 12',b.tx.toFixed(2))+x(SIG,'시그널',b.ts.toFixed(2))+(b.tx<=0?x(RED,'● 빨강 신호'):b.tx>b.ts?x(GREEN,'● 초록 신호'):x(GOLD,'● 노랑 신호'))):mode!=='b'?'':x(MAC,'MACD',f(b.macd))+x(SIG,'시그널',f(b.sig));$('n2').innerHTML=mode!=='b'&&mode!=='g'?x(YANG,'먼저달려 14',g(b.wr)):'';$('n3').innerHTML=mode!=='b'&&mode!=='g'?x(YANG,'달',g(b.dal))+x(EUM,'려',g(b.ryeo)):''}
 // 칸마다 이름표를 그 칸의 왼쪽 위에 둠
 function place(){let y=0;const id=mode!=='b'&&mode!=='g'?[0,2,3]:[0,1];chart.panes().forEach((p,i)=>{$('n'+id[i]).style.top=y+3+'px';y+=p.getHeight()+1})}
@@ -2476,12 +2478,12 @@ function theme(){let e=P.querySelector('.stApp')||P.body,m=getComputedStyle(e).b
   const z=document.documentElement.style,c=d?['#282d35','#9ba0a9','#c9a866','#f3f1ec','#15171a']:['#dcdcd7','#62676f','#8a6a2c','#15171a','#ffffff'];['--l','--s','--g','--i','--w'].forEach((k,i)=>z.setProperty(k,c[i]));
   document.documentElement.style.colorScheme=d?'dark':'light';document.body.style.background=`rgb(${m.slice(0,3)})`;
   S.f&&S.f.applyOptions({color:d?'#f3f1ec':BLACK});chart&&chart.applyOptions({layout:{background:{color:`rgb(${m.slice(0,3)})`},textColor:c[1],panes:{separatorColor:c[0],enableResize:false}},grid:{vertLines:{visible:false},horzLines:{color:d?'#232931':'#dfdfda',style:2}},rightPriceScale:{borderColor:c[0]},timeScale:{borderColor:c[0]}})}
-function draw(){S.k.setData(bars.map(b=>({time:b.time,open:b.open,high:b.high,low:b.low,close:b.close})));for(const k of ['up','mid','lo','m5'])S[k].setData(mode!=='b'?[]:pts(k));if(S.macd)for(const k of ['macd','sig'])S[k].setData(pts(k));S.y.setData(mode==='y'?pts('y'):[]);S.e.setData(mode==='y'?pts('e').concat(ahead()):[]);S.s.setData(mode==='n'?pts('s'):[]);S.f.setData(mode==='n'?pts('f'):[]);S.tr.setData(mode==='t'?pts('tr').concat(ahead('g0',13,49)):[]);S.go.setData(mode==='g'||mode==='a'?bars.map(b=>b.go==null?{time:b.time}:{time:b.time,value:b.go,color:mode==='a'?(b.oa?GREEN:'#94a3b8'):b.gd>0?GREEN:RED}):[]);if(S.wr){for(const k of ['wr','dal','ryeo'])S[k].setData(pts(k));S.w1.setData(pts('wr'));S.w2.setData(pts('wr'));S.d1.setData(pts('dal'));S.d2.setData(pts('dal'))}key();
+function draw(){S.k.setData(bars.map(b=>({time:b.time,open:b.open,high:b.high,low:b.low,close:b.close})));for(const k of ['up','mid','lo','m5'])S[k].setData(mode!=='b'?[]:pts(k));if(S.macd)for(const k of ['macd','sig'])S[k].setData(pts(k));S.y.setData(mode==='y'?pts('y'):[]);S.e.setData(mode==='y'?pts('e').concat(ahead()):[]);S.s.setData(mode==='n'?pts('s'):[]);S.f.setData(mode==='n'?pts('f'):[]);S.tr.setData(mode==='t'?pts('tr').concat(ahead('g0',13,49)):[]);S.ma.setData(mode==='a'?pts('ma'):[]);S.go.setData(mode==='g'||mode==='a'?bars.map(b=>b.go==null?{time:b.time}:{time:b.time,value:b.go,color:mode==='a'?(b.oa?GREEN:'#94a3b8'):b.gd>0?GREEN:RED}):[]);if(S.wr){for(const k of ['wr','dal','ryeo'])S[k].setData(pts(k));S.w1.setData(pts('wr'));S.w2.setData(pts('wr'));S.d1.setData(pts('dal'));S.d2.setData(pts('dal'))}key();
   if(S.tx){S.tx.setData(bars.map(b=>b.tx==null?{time:b.time}:{time:b.time,value:b.tx,color:(b.tu?GREEN:RED)+'cc'}));S.ts.setData(pts('ts'))}
   S.h&&S.h.setData(bars.map(b=>b.macd==null?{time:b.time}:{time:b.time,value:b.macd-b.sig,color:(b.macd>=b.sig?RED:BLUE)+'bb'}));legend()}
 function show(){const n=bars.length,w=unit==='w'?5:unit==='m'?21:1,k=range>0?Math.max(12,Math.round(range/w)):n;if(!n)return;chart.timeScale().setVisibleLogicalRange({from:n-Math.min(k,n)-.5,to:n+(mode==='y'&&n>=52?25:mode==='t'&&n>=49?13:1)})}
 function mark(){const l=RN[unit]||RN.d;$('r').innerHTML=(range<0?'<option value="-1">직접</option>':'')+l.map(([v,t])=>`<option value="${v}">${t}</option>`).join('');$('u').value=unit;$('r').value=range;if(TOK)try{if(range>=0)held=range;sessionStorage.setItem('solo',JSON.stringify([TOK,mode,unit,held,auto]))}catch(x){}}
-function pull(){theme();const ft=read('cf');if(ft!==flowText){flowText=ft;flows=ft.split(';').filter(Boolean).map(x=>{const [d,...v]=x.split(',');return {d:iso(d),v:v.map(Number)}});$('f').hidden=!flows.length;document.body.classList.toggle('fl',!!flows.length);flowBox(bars[bars.length-1]);for(const t of [60,400])setTimeout(()=>{try{place()}catch(x){}},t)}const h=read('ch'),n=read('cn'),q=read('cm'),z=read('cq'),x=h.length+'|'+q+'|'+z+'|'+n;if(!n||x===seen)return;const first=!seen;seen=x;const m=new Map();for(const b of parse(h))m.set(b.time,b);for(const b of parse(n))m.set(b.time,b);
+function pull(){theme();const ct=read('ck');if(ct!==calmText){calmText=ct;calm={};for(const x of ct.split(';'))if(x)calm.last=calm[iso(x.slice(0,6))]=x[6]==='1';legend()}const ft=read('cf');if(ft!==flowText){flowText=ft;flows=ft.split(';').filter(Boolean).map(x=>{const [d,...v]=x.split(',');return {d:iso(d),v:v.map(Number)}});$('f').hidden=!flows.length;document.body.classList.toggle('fl',!!flows.length);flowBox(bars[bars.length-1]);for(const t of [60,400])setTimeout(()=>{try{place()}catch(x){}},t)}const h=read('ch'),n=read('cn'),q=read('cm'),z=read('cq'),x=h.length+'|'+q+'|'+z+'|'+n;if(!n||x===seen)return;const first=!seen;seen=x;const m=new Map();for(const b of parse(h))m.set(b.time,b);for(const b of parse(n))m.set(b.time,b);
   const v=first||!bars.length?null:chart.timeScale().getVisibleLogicalRange(),was=bars.length,head=was?bars[0].time:0;raw=[...m.values()].sort((a,b)=>a.time<b.time?-1:1);mins=parse(q);quarter=parse(z);calc();draw();
   if(first&&auto)tick();if(!v||range===0)show();else{const pre=Math.max(0,bars.findIndex(b=>b.time>=head)),d=v.to>=was-1?bars.length-was:pre;if(d)chart.timeScale().setVisibleLogicalRange({from:v.from+d,to:v.to+d})}}
 if(!L)$('c').innerHTML='<p id="m">차트를 불러오지 못했어요. 인터넷을 확인하고 종목을 다시 눌러 주세요.</p>';
@@ -2491,7 +2493,7 @@ function build(){if(chart)chart.remove();S={};const Y=mode!=='b',N=mode==='n',T=
   timeScale:{rightOffset:1,minBarSpacing:.3,secondsVisible:false,fixLeftEdge:true,tickMarkFormatter:(t,k)=>{if(typeof t==='number'){const d=new Date(t*1000).toISOString();return k<3?`${+d.slice(5,7)}/${+d.slice(8,10)}`:d.slice(11,16)}const [y,m,d]=(typeof t==='string'?t:`${t.year}-${t.month}-${t.day}`).split('-');return k===0?y+'':k===1?`${+m}월`:`${+m}/${+d}`}},localization:{locale:'ko-KR',timeFormatter:t=>when(typeof t==='object'?`${t.year}-${String(t.month).padStart(2,0)}-${String(t.day).padStart(2,0)}`:t)},crosshair:{mode:0}});
   const pf={type:'custom',minMove:DEC?.01:1,formatter:fmt},q={priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false,priceFormat:pf},ln=(c,w,p=0,o={})=>chart.addSeries(L.LineSeries,{...q,color:c,lineWidth:w,...o},p);
   S.up=ln('#94a3b8',1,0,{lineStyle:2});S.mid=ln('#94a3b8',1);S.lo=ln('#1fa971',1.5);S.m5=ln('#f59e0b',1);
-  S.e=ln(EUM,1.5);S.y=ln(YANG,1.5);S.s=ln(PINK,2);S.f=ln(BLACK,2);S.go=ln(GREEN,3);S.tr=ln(MAC,2.5);
+  S.e=ln(EUM,1.5);S.y=ln(YANG,1.5);S.s=ln(PINK,2);S.f=ln(BLACK,2);S.go=ln(GREEN,3);S.tr=ln(MAC,2.5);S.ma=ln(MAC,2);
   S.k=chart.addSeries(L.CandlestickSeries,{upColor:RED,borderUpColor:RED,wickUpColor:RED,downColor:BLUE,borderDownColor:BLUE,wickDownColor:BLUE,priceFormat:pf},0);
   if(AVG)S.k.createPriceLine({price:AVG,color:'#a855f7',lineWidth:2,lineStyle:2,axisLabelVisible:true,title:'내 평균'});
   if(!Y){S.h=chart.addSeries(L.HistogramSeries,{...q,lastValueVisible:true},1);S.macd=ln(MAC,1,1);S.sig=ln(SIG,1,1);S.macd.priceScale().applyOptions({scaleMargins:{top:.24,bottom:.12}})}
@@ -5157,12 +5159,22 @@ def watch_lights(codes):
                             if len(rows) >= 125:
                                 done = closed_days(rows)
                                 y["calm"] = done[-1]["close"] > sum(z["close"] for z in done[-120:]) / 120
+                                if c in ("069500", "US:AMS:SPY"):  # 차트에서 날마다 시장이 위였는지 보이게
+                                    end = [z["close"] for z in done]
+                                    y["days"] = ";".join(f"{z['date'][2:]}{int(z['close'] > sum(end[i - 119:i + 1]) / 120)}" for i, z in enumerate(done) if i >= 119)
                             box["long"][c] = (time.time(), y)
                         time.sleep(0.06)
             finally:
                 box["busy"] = False
         threading.Thread(target=work, daemon=True).start()
     return {c: box["long"][c][1] for c in codes if c in box["long"]}
+
+@st.fragment(run_every=5)
+def market_feed(key, us):
+    """차트가 읽어 갈 시장의 120일선 위·아래. 아직 계산 전이면 비어 있다가 저절로 채워짐"""
+    index = "US:AMS:SPY" if us else "069500"
+    days = (watch_lights((index,)).get(index) or {}).get("days", "")
+    st.markdown(f"<span class='ck{key}' style='display:none'>{days}</span><i class='solo_hide'></i>", unsafe_allow_html=True)
 
 def watch_star(x):
     """차트 화면의 관심종목 넣기·빼기 단추. 비밀번호를 넣은 사람에게만 보임"""
