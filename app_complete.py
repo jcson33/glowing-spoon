@@ -2384,9 +2384,9 @@ def draw_chart(row, where="my", token=""):
     money = lambda v: f"${v:,.2f}" if usd else f"{v:,.0f}원"
     key = hashlib.md5(f"{where}_{row['code']}".encode()).hexdigest()[:10]
     avg = round(float(row.get("avg") or 0), 4 if usd else 0)
-    frame(CHART_PAGE.replace("__KEY__", key).replace("__AVG__", f"{avg:.4f}").replace("__DEC__", "2" if usd else "0").replace("__MODE__", "y" if where in ("yang", "uyang") else "n" if where in ("eum", "ueum") else "b" if where in ("bb3", "ubb3", "bb3b", "ubb3b") else "").replace("__TOK__", token), 666)
+    frame(CHART_PAGE.replace("__KEY__", key).replace("__AVG__", f"{avg:.4f}").replace("__DEC__", "2" if usd else "0").replace("__MODE__", "g" if "light" in where else "y" if where in ("yang", "uyang") else "n" if where in ("eum", "ueum") else "b" if where in ("bb3", "ubb3", "bb3b", "ubb3b") else "").replace("__TOK__", token), 666)
     chart_feed(row["code"], key)
-    tip = ("분봉은 한국 시간이에요. " if usd else "") + "음양의 황금색 화살표는 양선이 음선을 위로 통과한 날이에요. BB3와 신음양의 빨강 화살표는 MACD 골든크로스, 신음양의 초록 화살표는 주가가 25일 전 볼린저 상한선(18일)을 위(▲)나 아래(▼)로 통과한 날이에요. 가자의 선은 올라가는 동안 초록, 내려가는 동안 빨강이고, 화살표는 색이 바뀐 날이에요. 오늘 색은 장이 끝나야 정해져요. 두 손가락으로 벌리면 커지고, 옆으로 밀면 예전 차트가 나와요."
+    tip = ("분봉은 한국 시간이에요. " if usd else "") + "음양의 황금색 화살표는 양선이 음선을 위로 통과한 날이에요. BB3와 신음양의 빨강 화살표는 MACD 골든크로스, 신음양의 초록 화살표는 주가가 25일 전 볼린저 상한선(18일)을 위(▲)나 아래(▼)로 통과한 날이에요. 가자의 선은 올라가는 동안 초록, 내려가는 동안 빨강이고, 화살표는 색이 바뀐 날이에요. 그 아래 막대는 3중 EMA 오실레이터로, 0보다 크면 오름세예요. 오늘 색은 장이 끝나야 정해져요. 두 손가락으로 벌리면 커지고, 옆으로 밀면 예전 차트가 나와요."
     if sig is None or df["signal"].isna().all():
         st.caption(f"상장한 지 얼마 안 돼 가격이 {len(df)}일 치뿐이라 BB3와 MACD는 아직 다 나오지 않아요. {tip}")
         return
@@ -2433,6 +2433,7 @@ function calc(){bars=group();by={};const c=bars.map(b=>b.close),e1=ema(c,12),e2=
   ups=bars.filter((b,i)=>i&&b.e!=null&&bars[i-1].e!=null&&b.y>b.e&&bars[i-1].y<=bars[i-1].e&&b.close>b.y);
   // 가자: 종가를 12칸 지수평균으로 세 번 다듬은 선. 올라가면 초록, 내려가면 빨강
   const go=ema(ema(ema(c,12),12),12);goU=[];goD=[];let gd=0,gn=0;bars.forEach((b,i)=>{b.go=b.gd=null;if(!i)return;const d=go[i]>go[i-1]?1:go[i]<go[i-1]?-1:gd;if(i<35){gd=d;gn++;return}if(d!==gd){(d>0?goU:goD).push(b);gn=0}gd=d;gn++;b.go=go[i];b.gd=d;b.gn=gn});
+  const tx=go.map((v,i)=>i?(v/go[i-1]-1)*100:0),ts=ema(tx,9);bars.forEach((b,i)=>{const ok=i>=35;b.tx=ok?tx[i]:null;b.ts=ok?ts[i]:null;b.tu=ok&&tx[i]>=tx[i-1]});
   // 초록 화살표: 종가가 볼린저 상한선(18, 2)을 25칸 뒤로 민 선을 위나 아래로 통과
   bars.forEach((b,i)=>{b.u=null;const z=i-25;if(z<17)return;const w=c.slice(z-17,z+1),a=w.reduce((x,y)=>x+y)/18;b.u=a+2*Math.sqrt(w.reduce((x,y)=>x+(y-a)**2,0)/18)});
   const hop=s=>bars.filter((b,i)=>{const p=bars[i-1];return i&&b.u!=null&&p.u!=null&&(s>0?b.close>b.u&&p.close<=p.u:b.close<b.u&&p.close>=p.u)});hopU=hop(1);hopD=hop(-1);
@@ -2455,14 +2456,15 @@ function key(){for(const b of $('k').children)b.classList.toggle('on',b.dataset.
 function legend(b){b=b||bars[bars.length-1];if(!b){$('t').textContent=day()?'분봉을 불러오는 중이에요. 몇 초만 기다려 주세요.':'';for(let i=0;i<4;i++)$('n'+i).innerHTML='';return}const i=bars.indexOf(b),p=i>0?bars[i-1].close:b.open,r=(b.close/p-1)*100,x=(c,t,v)=>`<span style="color:${c}">${t}${v==null?'':' '+v}</span>`,f=v=>v==null?null:fmt(v),g=v=>v==null?null:v.toFixed(1);
   $('t').innerHTML=`<b>${fmt(b.close)}</b> <span style="color:${r>0?RED:r<0?BLUE:'inherit'};font-weight:700">${r>0?'+':''}${r.toFixed(2)}%</span> ${when(b.time).slice(typeof b.time==='number'?0:2)}<br>시 ${fmt(b.open)} 고 ${fmt(b.high)} 저 ${fmt(b.low)} 거래 ${vol(b.v)}`;
   $('n0').innerHTML=mode==='g'?(b.go==null?x('var(--s)','가자'):x(b.gd>0?GREEN:RED,'가자',f(b.go))+x(b.gd>0?GREEN:RED,`${b.gd>0?'오름':'내림'} ${b.gn}${{d:'일',w:'주',m:'달'}[unit]||'칸'}째`)):mode==='n'?x('var(--i)','음',f(b.f))+x(PINK,'양',f(b.s))+(spot(i)?x(...spot(i)):''):mode==='y'?x(YANG,'양',f(b.y))+x(EUM,'음',f(b.e)):x('#1fa971','BB3 하단',f(b.lo))+x('#f59e0b','5선')+x('#94a3b8','20선');
-  $('n1').innerHTML=mode!=='b'?'':x(MAC,'MACD',f(b.macd))+x(SIG,'시그널',f(b.sig));$('n2').innerHTML=mode!=='b'?x(YANG,'먼저달려 14',g(b.wr)):'';$('n3').innerHTML=mode!=='b'?x(YANG,'달',g(b.dal))+x(EUM,'려',g(b.ryeo)):''}
+  $('n1').innerHTML=mode==='g'?(b.tx==null?x('var(--s)','3중 EMA 오실레이터 12'):x(b.tu?GREEN:RED,'오실레이터 12',b.tx.toFixed(2))+x(SIG,'시그널',b.ts.toFixed(2))+(b.tx<=0?x(RED,'● 빨강 신호'):b.tx>b.ts?x(GREEN,'● 초록 신호'):x(GOLD,'● 노랑 신호'))):mode!=='b'?'':x(MAC,'MACD',f(b.macd))+x(SIG,'시그널',f(b.sig));$('n2').innerHTML=mode!=='b'&&mode!=='g'?x(YANG,'먼저달려 14',g(b.wr)):'';$('n3').innerHTML=mode!=='b'&&mode!=='g'?x(YANG,'달',g(b.dal))+x(EUM,'려',g(b.ryeo)):''}
 // 칸마다 이름표를 그 칸의 왼쪽 위에 둠
-function place(){let y=0;const id=mode!=='b'?[0,2,3]:[0,1];chart.panes().forEach((p,i)=>{$('n'+id[i]).style.top=y+3+'px';y+=p.getHeight()+1})}
+function place(){let y=0;const id=mode!=='b'&&mode!=='g'?[0,2,3]:[0,1];chart.panes().forEach((p,i)=>{$('n'+id[i]).style.top=y+3+'px';y+=p.getHeight()+1})}
 function theme(){let e=P.querySelector('.stApp')||P.body,m=getComputedStyle(e).backgroundColor.match(/[\d.]+/g)||[12,14,17],d=(+m[0]+ +m[1]+ +m[2])/3<128;if(d===dark)return;dark=d;
   const z=document.documentElement.style,c=d?['#282d35','#9ba0a9','#c9a866','#f3f1ec','#15171a']:['#dcdcd7','#62676f','#8a6a2c','#15171a','#ffffff'];['--l','--s','--g','--i','--w'].forEach((k,i)=>z.setProperty(k,c[i]));
   document.documentElement.style.colorScheme=d?'dark':'light';document.body.style.background=`rgb(${m.slice(0,3)})`;
   S.f&&S.f.applyOptions({color:d?'#f3f1ec':BLACK});chart&&chart.applyOptions({layout:{background:{color:`rgb(${m.slice(0,3)})`},textColor:c[1],panes:{separatorColor:c[0],enableResize:false}},grid:{vertLines:{visible:false},horzLines:{color:d?'#232931':'#dfdfda',style:2}},rightPriceScale:{borderColor:c[0]},timeScale:{borderColor:c[0]}})}
 function draw(){S.k.setData(bars.map(b=>({time:b.time,open:b.open,high:b.high,low:b.low,close:b.close})));for(const k of ['up','mid','lo','m5'])S[k].setData(mode!=='b'?[]:pts(k));if(S.macd)for(const k of ['macd','sig'])S[k].setData(pts(k));S.y.setData(mode==='y'?pts('y'):[]);S.e.setData(mode==='y'?pts('e').concat(ahead()):[]);S.s.setData(mode==='n'?pts('s'):[]);S.f.setData(mode==='n'?pts('f'):[]);S.go.setData(mode==='g'?bars.map(b=>b.go==null?{time:b.time}:{time:b.time,value:b.go,color:b.gd>0?GREEN:RED}):[]);if(S.wr){for(const k of ['wr','dal','ryeo'])S[k].setData(pts(k));S.w1.setData(pts('wr'));S.w2.setData(pts('wr'));S.d1.setData(pts('dal'));S.d2.setData(pts('dal'))}key();
+  if(S.tx){S.tx.setData(bars.map(b=>b.tx==null?{time:b.time}:{time:b.time,value:b.tx,color:(b.tu?GREEN:RED)+'cc'}));S.ts.setData(pts('ts'))}
   S.h&&S.h.setData(bars.map(b=>b.macd==null?{time:b.time}:{time:b.time,value:b.macd-b.sig,color:(b.macd>=b.sig?RED:BLUE)+'bb'}));legend()}
 function show(){const n=bars.length,w=unit==='w'?5:unit==='m'?21:1,k=range>0?Math.max(12,Math.round(range/w)):n;if(!n)return;chart.timeScale().setVisibleLogicalRange({from:n-Math.min(k,n)-.5,to:n+(mode==='y'&&n>=52?25:1)})}
 function mark(){const l=RN[unit]||RN.d;$('r').innerHTML=(range<0?'<option value="-1">직접</option>':'')+l.map(([v,t])=>`<option value="${v}">${t}</option>`).join('');$('u').value=unit;$('r').value=range;if(TOK)try{if(range>=0)held=range;sessionStorage.setItem('solo',JSON.stringify([TOK,mode,unit,held,auto]))}catch(x){}}
@@ -2472,7 +2474,7 @@ function pull(){theme();const h=read('ch'),n=read('cn'),q=read('cm'),z=read('cq'
 if(!L)$('c').innerHTML='<p id="m">차트를 불러오지 못했어요. 인터넷을 확인하고 종목을 다시 눌러 주세요.</p>';
 else{
 // 음양과 신음양에서는 MACD 칸을 빼므로 보기를 바꾸면 차트를 새로 만듦
-function build(){if(chart)chart.remove();S={};const Y=mode!=='b',N=mode==='n';chart=L.createChart($('c'),{autoSize:true,layout:{fontSize:11,attributionLogo:false,panes:{enableResize:false}},handleScroll:{horzTouchDrag:true,vertTouchDrag:false,mouseWheel:true,pressedMouseMove:true},handleScale:{pinch:true,mouseWheel:true,axisPressedMouseMove:{time:true,price:false}},
+function build(){if(chart)chart.remove();S={};const Y=mode!=='b',N=mode==='n',T=mode==='g';chart=L.createChart($('c'),{autoSize:true,layout:{fontSize:11,attributionLogo:false,panes:{enableResize:false}},handleScroll:{horzTouchDrag:true,vertTouchDrag:false,mouseWheel:true,pressedMouseMove:true},handleScale:{pinch:true,mouseWheel:true,axisPressedMouseMove:{time:true,price:false}},
   timeScale:{rightOffset:1,minBarSpacing:.3,secondsVisible:false,fixLeftEdge:true,tickMarkFormatter:(t,k)=>{if(typeof t==='number'){const d=new Date(t*1000).toISOString();return k<3?`${+d.slice(5,7)}/${+d.slice(8,10)}`:d.slice(11,16)}const [y,m,d]=(typeof t==='string'?t:`${t.year}-${t.month}-${t.day}`).split('-');return k===0?y+'':k===1?`${+m}월`:`${+m}/${+d}`}},localization:{locale:'ko-KR',timeFormatter:t=>when(typeof t==='object'?`${t.year}-${String(t.month).padStart(2,0)}-${String(t.day).padStart(2,0)}`:t)},crosshair:{mode:0}});
   const pf={type:'custom',minMove:DEC?.01:1,formatter:fmt},q={priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false,priceFormat:pf},ln=(c,w,p=0,o={})=>chart.addSeries(L.LineSeries,{...q,color:c,lineWidth:w,...o},p);
   S.up=ln('#94a3b8',1,0,{lineStyle:2});S.mid=ln('#94a3b8',1);S.lo=ln('#1fa971',1.5);S.m5=ln('#f59e0b',1);
@@ -2484,7 +2486,8 @@ function build(){if(chart)chart.remove();S={};const Y=mode!=='b',N=mode==='n';ch
   const NO='rgba(0,0,0,0)',box=(p,lo,hi,a,z)=>{const pct={type:'custom',minMove:.01,formatter:v=>v.toFixed(1)},o={priceFormat:pct,autoscaleInfoProvider:()=>({priceRange:{minValue:lo-4,maxValue:hi+4}})},
     f=(base,top)=>chart.addSeries(L.BaselineSeries,{...q,...o,baseValue:{type:'price',price:base},topLineColor:NO,bottomLineColor:NO,topFillColor1:top?'rgba(240,150,90,.6)':NO,topFillColor2:top?'rgba(240,150,90,.45)':NO,bottomFillColor1:top?NO:'rgba(90,190,235,.45)',bottomFillColor2:top?NO:'rgba(90,190,235,.6)'},p),r=[f(a,true),f(z,false),ln(YANG,1,p,{...o,lastValueVisible:true})];
     for(const v of [a,z])r[2].createPriceLine({price:v,color:EUM,lineWidth:1,lineStyle:0,axisLabelVisible:false,title:''});return r};
-  if(Y){[S.w1,S.w2,S.wr]=box(1,-100,0,-20,-80);[S.d1,S.d2,S.dal]=box(2,0,100,80,20);S.ryeo=ln(EUM,1,2)}
+  if(T){const o={priceFormat:{type:'custom',minMove:.01,formatter:v=>v.toFixed(2)}};S.tx=chart.addSeries(L.HistogramSeries,{...q,...o,lastValueVisible:true},1);S.ts=ln(SIG,1.5,1,o);S.tx.createPriceLine({price:0,color:'#94a3b8',lineWidth:1,lineStyle:0,axisLabelVisible:false,title:''});S.tx.priceScale().applyOptions({scaleMargins:{top:.2,bottom:.08}})}
+  else if(Y){[S.w1,S.w2,S.wr]=box(1,-100,0,-20,-80);[S.d1,S.d2,S.dal]=box(2,0,100,80,20);S.ryeo=ln(EUM,1,2)}
   // 화면에 보이는 동안의 최고·최저가
   const peak={paneViews:()=>[{zOrder:()=>'top',renderer:()=>({draw:t=>t.useMediaCoordinateSpace(z=>{const v=chart.timeScale().getVisibleLogicalRange(),c=z.context,n=bars.length;if(!v||!n)return;let a=null,l=null;
     for(let i=Math.max(0,Math.ceil(v.from));i<=Math.min(n-1,Math.floor(v.to));i++){const b=bars[i];if(!a||b.high>a.high)a=b;if(!l||b.low<l.low)l=b}if(!a||a===l)return;const now=bars[n-1].close;c.save();c.font='600 11px sans-serif';
@@ -2499,7 +2502,7 @@ function build(){if(chart)chart.remove();S={};const Y=mode!=='b',N=mode==='n';ch
   // 날(일봉은 달, 주봉과 월봉은 해)이 바뀌는 곳에 세로선. 너무 촘촘해지면 건너뜀
   const split={paneViews:()=>[{zOrder:()=>'bottom',renderer:()=>({draw:t=>t.useBitmapCoordinateSpace(z=>{const g=z.context,ts=chart.timeScale(),half=ts.options().barSpacing/2;let last=-99;g.save();g.setLineDash([4*z.horizontalPixelRatio,4*z.horizontalPixelRatio]);g.strokeStyle=dark?'#3a414b':'#cfd1d4';g.lineWidth=Math.max(1,Math.floor(z.horizontalPixelRatio));
     for(const c of cuts){const x=ts.timeToCoordinate(c);if(x===null||x-half-last<26)continue;last=x-half;if(last<0)continue;const p=Math.round(last*z.horizontalPixelRatio)+.5;g.beginPath();g.moveTo(p,0);g.lineTo(p,z.bitmapSize.height);g.stroke()}g.restore()})})}]};
-  chart.panes().forEach((p,i)=>{p.setStretchFactor((Y?[5,1.9,1.9]:[5,1.9])[i]);p.attachPrimitive(split)});
+  chart.panes().forEach((p,i)=>{p.setStretchFactor((Y&&!T?[5,1.9,1.9]:T?[5,2.4]:[5,1.9])[i]);p.attachPrimitive(split)});
   setTimeout(place,60);setTimeout(place,400);
   chart.subscribeCrosshairMove(e=>legend(e.time&&by[typeof e.time==='object'?`${e.time.year}-${String(e.time.month).padStart(2,0)}-${String(e.time.day).padStart(2,0)}`:e.time]));
   dark=null;theme();chart.applyOptions({timeScale:{timeVisible:day()}})}
@@ -2928,13 +2931,19 @@ def stop_text(x, us):
     far = (x["stop"] / x["price"] - 1) * 100 if x.get("price") else 0
     return f"손절선 {'$' + format(x['stop'], ',.2f') if us else format(x['stop'], ',.0f') + '원'} ({far:+.1f}%)"
 
+def my_codes(us):
+    """내 종목 {코드: 이름}"""
+    if us:
+        return {f"US:{x['exch']}:{x['sym']}": x["name"] for x in load_us()}
+    return {x["code"]: x["name"] for x in load_rows()[0] if x.get("code")}
+
 def strong_mine(us):
     """내 종목이 두 선 아래로 내려왔는지. 비밀번호를 넣은 사람에게만 보임"""
     if st.session_state.get("my_ok") != login_box()["round"]:
         st.caption("내 주식에서 비밀번호를 넣으면 내 종목의 매도 신호도 여기에 나와요.")
         return
     try:
-        mine = {x["code"]: x["name"] for x in (load_us() if us else load_rows()[0]) if x.get("code")}
+        mine = my_codes(us)
     except StoreError as e:
         st.warning(str(e))
         return
@@ -3258,39 +3267,121 @@ def light_state(rows):
     return {"count": int(count[-1]), "day": rows[-1][0], "close": rows[-1][4], "each": each, "from": rows[start][0], "way": score(way), "keep": score(keep),
             "log": [(rows[i][0], int(count[i - 1]), int(count[i])) for i in change[-6:]][::-1]}
 
-def light_view():
-    """시장이 오르는 힘만큼만 투자하는 방법"""
+def light_one(rows):
+    """종목 신호등. 3중 EMA 오실레이터(12일)가 0보다 크고 시그널(9일) 위면 초록, 0보다 크기만 하면 노랑, 0 아래면 빨강. 장이 끝난 날까지만 봄"""
+    rows = closed_days(rows)
+    if len(rows) < 70:
+        return None
+    x = close = pd.Series([r["close"] for r in rows], dtype=float)
+    for _ in range(3):
+        x = x.ewm(span=12, adjust=False).mean()
+    osc = (x.pct_change() * 100).fillna(0)
+    sig = osc.ewm(span=9, adjust=False).mean()
+    lamp = np.where(osc <= 0, 0, np.where(osc > sig, 2, 1))
+    k = len(lamp) - 1
+    while k > 40 and lamp[k - 1] == lamp[-1]:
+        k -= 1
+    return {"lamp": int(lamp[-1]), "since": None if k == 40 else len(lamp) - k, "turn": rows[k]["date"], "osc": float(osc.iloc[-1]), "price": float(close.iloc[-1]),
+            "pct": float(close.iloc[-1] / close.iloc[-2] - 1) * 100}
+
+LAMPS = ("🔴", "🟡", "🟢")
+
+def light_text(y):
+    ago = "오래전부터" if y["since"] is None else f"{int(y['turn'][4:6])}/{int(y['turn'][6:])}부터 {y['since']}일째"
+    return f"{LAMPS[y['lamp']]} {ago} · 오실레이터 {y['osc']:+.2f}"
+
+def light_stocks(us, client, calm):
+    """내 종목의 신호등과, 막 초록이 켜진 종목 찾기"""
+    me = "ulight" if us else "light"
+    if st.session_state.get("my_ok") != login_box()["round"]:
+        st.caption("내 주식에서 비밀번호를 넣으면 내 종목의 신호등도 여기에 나와요.")
+    else:
+        try:
+            mine = my_codes(us)
+        except StoreError as e:
+            mine = {}
+            st.warning(str(e))
+        bar, rows = st.empty(), []
+        for i, (code, name) in enumerate(mine.items()):
+            bar.progress((i + 1) / len(mine), f"내 종목을 보는 중: {name}")
+            y = light_one(share_chart(client, code) or [])
+            if y:
+                rows.append({**y, "code": code, "name": name, "sub": light_text(y)})
+        bar.empty()
+        if mine:
+            st.markdown("##### 내 종목 신호등")
+            for lamp, title in ((0, "빨강: 규칙대로면 파는 자리"), (1, "노랑: 가지고 있으면 그대로, 새로 사지는 않기"), (2, "초록: 오름세가 강한 중")):
+                part = sorted([x for x in rows if x["lamp"] == lamp], key=lambda x: x["since"] or 999)
+                if part:
+                    st.markdown(f"**{LAMPS[lamp]} {title} ({len(part)}개)**")
+                    result_cards(f"{me}_my{lamp}", part, 60)
+            if len(rows) < len(mine):
+                st.caption(f"상장한 지 얼마 안 됐거나 차트를 못 받은 {len(mine) - len(rows)}종목은 뺐어요.")
+    st.markdown("##### 막 초록이 켜진 종목")
+    if st.button("찾기 (거래대금 100위 안)", key=f"{me}_go", type="primary"):
+        bar = st.progress(0.0, "거래대금 상위 종목을 고르는 중...")
+        top, found = (client.us_rank("amount") if us else client.by_amount())[:100], []
+        for i, x in enumerate(top):
+            bar.progress((i + 1) / len(top), f"{x['name']} ({i + 1}/{len(top)})")
+            y = light_one(share_chart(client, x["code"]) or [])
+            if y and y["lamp"] == 2 and y["since"] and y["since"] <= 3:
+                found.append({**x, **y, "price": x["price"], "pct": x["pct"], "sub": f"거래대금 {i + 1}위 · {light_text(y)}"})
+        bar.empty()
+        if top:
+            st.session_state[f"{me}_found"] = (sorted(found, key=lambda x: x["since"]), f"{dt.now(KST):%m월 %d일 %H:%M}")
+        else:
+            nothing(client)
+    got = st.session_state.get(f"{me}_found")
+    if got:
+        st.caption(f"{got[1]}, 3일 안에 초록이 된 {len(got[0])}종목" + ("" if calm else ". 지금은 시장이 120일선 아래라 규칙대로면 새로 사지 않는 때예요."))
+        result_cards(f"{me}_new", got[0], 40)
+
+def light_view(us=False):
+    """시장 신호등과 종목 신호등"""
     client = ready_client()
     if not client:
         return
+    market = "미국 시장 (S&P500)" if us else "한국 시장 (코스피200)"
     with st.spinner("시장을 보는 중..."):
-        y = light_state(five_years(client, "069500"))  # 코스피200 ETF
+        past = five_years(client, "US:AMS:SPY" if us else "069500")
+        if past and past[-1][0] == f"{dt.now(KST):%Y%m%d}" and not us and dt.now(KST).time() < datetime.time(15, 40):
+            past = past[:-1]  # 장중에는 어제까지만
+        y = light_state(past)
     if not y:
         st.warning("시장 시세를 받지 못했어요. 잠시 뒤에 다시 눌러 주세요.")
+        light_stocks(us, client, True)
         return
     n, lamp = y["count"], lambda on: f"<span style='display:inline-block;width:30px;height:30px;border-radius:50%;background:{'#12a838' if on else '#e5383b'}'></span>"
     word = "강해요" if n >= 4 else "보통이에요" if n == 3 else "약해요" if n else "쉬는 중이에요"
-    st.markdown(f"<div style='border:1px solid rgba(128,128,128,.35);border-radius:16px;padding:18px 16px;margin-bottom:14px'><div style='font-size:14px;opacity:.8'>한국 시장 (코스피200), {dots(y['day'])} 종가</div>"
+    st.markdown(f"<div style='border:1px solid rgba(128,128,128,.35);border-radius:16px;padding:18px 16px;margin-bottom:14px'><div style='font-size:14px;opacity:.8'>{market}, {dots(y['day'])} 종가</div>"
                 f"<div style='font-size:24px;font-weight:700;margin:2px 0 12px'>초록 {n}개, {word}</div><div style='display:flex;justify-content:space-between;max-width:320px;text-align:center'>"
                 + "".join(f"<div>{lamp(on)}<div style='font-size:12.5px;opacity:.8'>{d}일</div></div>" for d, (on, _) in zip(LIGHT_DAYS, y["each"])) +
                 f"</div><div style='font-size:17px;font-weight:700;margin-top:14px'>규칙대로면 주식은 전체의 {n * 20}%, 현금은 {100 - n * 20}%</div></div>", unsafe_allow_html=True)
-    st.markdown("**쓰는 법**\n\n1. 초록 하나에 투자금의 20%씩이에요. 초록 3개면 60%만 주식으로 두어요.\n2. 장이 끝난 뒤 개수가 바뀌었을 때만 다음 날 맞춰요.\n3. 시험은 **코스피200 ETF 하나**로 한 것이에요. 종목마다 사고파는 신호가 아니에요.")
+    mean = sum(x[4] for x in past[-120:]) / 120
+    calm = past[-1][4] > mean
+    (st.success if calm else st.warning)("**종목을 새로 사도 되는 시장이에요** (120일 평균 위)" if calm else "**종목을 새로 사는 것은 쉬는 시장이에요** (120일 평균 아래)")
+    light_stocks(us, client, calm)
+    with st.expander("종목 신호등 규칙과 10년 시험 결과"):
+        st.markdown("3중 EMA 오실레이터(12일)와 시그널(9일)로 봐요.\n\n1. **사기**: 시장이 120일 평균 위이고, 종목이 막 🟢 초록이 됐을 때 다음 날 아침\n2. **들고 있기**: 🟢 초록이나 🟡 노랑인 동안\n3. **팔기**: 🔴 빨강이 되면 다음 날 아침에 모두\n4. **금액**: 한 종목에 전체의 10분의 1까지\n\n"
+                    "한국 큰 종목 2017~2026년 시험: 100번 중 **35번** 이겼고, 이길 때 평균 **+29.5%**, 질 때 **-9.0%**, 1년 평균 **+12%** (시장 +9%), 가장 크게 줄었을 때 **-41%** (시장 -47%). 여러 방법 가운데 좋았던 것을 고른 숫자라 실제로는 이보다 못할 수 있어요."
+                    + (" 미국 주식으로는 시험하지 않았어요." if us else ""))
+    st.markdown("**시장 신호등 쓰는 법**\n\n1. 초록 하나에 투자금의 20%씩이에요. 초록 3개면 60%만 주식으로 두어요.\n2. 장이 끝난 뒤 개수가 바뀌었을 때만 다음 날 맞춰요.\n3. 전체에서 주식을 얼마나 둘지 정하는 것이고, 종목은 종목 신호등으로 봐요.")
     if y["log"]:
         st.markdown("**최근에 바뀐 날**\n\n" + "\n".join(f"- {dots(d)}: {a}개 → **{b}개**" for d, a, b in y["log"]))
     with st.expander("지난 시세로 해 본 결과"):
-        st.markdown(f"코스피200 ETF, {dots(y['from'])}부터\n\n| | 이 방법 | 그냥 보유 |\n|---|---|---|\n| 번 비율 | {y['way'][0]:+.0f}% | {y['keep'][0]:+.0f}% |\n| 가장 크게 줄었을 때 | -{y['way'][1]:.0f}% | -{y['keep'][1]:.0f}% |\n\n"
+        st.markdown(f"{market} ETF, {dots(y['from'])}부터\n\n| | 이 방법 | 그냥 보유 |\n|---|---|---|\n| 번 비율 | {y['way'][0]:+.0f}% | {y['keep'][0]:+.0f}% |\n| 가장 크게 줄었을 때 | -{y['way'][1]:.0f}% | -{y['keep'][1]:.0f}% |\n\n"
                     "바꿀 때마다 0.1%의 비용을 뺐고, 배당과 현금 이자는 넣지 않았어요. 크게 오르는 해에는 그냥 들고 있는 것보다 덜 벌어요. 앞으로도 같다는 뜻은 아니에요.")
     st.caption("가자는 종가를 지수평균으로 세 번 다듬은 선이고, 올라가면 초록이에요. 장중에는 색이 바뀔 수 있으니 장이 끝난 뒤에 보세요.")
 
 @st.fragment
 def eum_tab(us=False):
     me = "ueum" if us else "eum"
-    way = st.pills("찾는 방법", ["강한 추세", "전체 찾기"] if us else ["강한 추세", "시장 신호등", "신호 기록", "전체 찾기"], default="강한 추세", key=f"{me}_way", label_visibility="collapsed") or "강한 추세"
+    way = st.pills("찾는 방법", ["강한 추세", "신호등", "전체 찾기"] if us else ["강한 추세", "신호등", "신호 기록", "전체 찾기"], default="강한 추세", key=f"{me}_way", label_visibility="collapsed") or "강한 추세"
     if way == "강한 추세":
         strong_view(us)
         return
-    if way == "시장 신호등":
-        light_view()
+    if way == "신호등":
+        light_view(us)
         return
     if way == "신호 기록":
         sign_view()
