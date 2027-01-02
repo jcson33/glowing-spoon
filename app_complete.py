@@ -3002,7 +3002,7 @@ def eum_now(client, code):
     return y
 
 def strong_scan(us, tick):
-    """거래대금 30위 안에서 상승 추세인 종목. {market, rows, time, when}. 순위를 못 받으면 None"""
+    """거래대금 30등까지에서 상승 추세인 종목. {market, rows, time, when}. 순위를 못 받으면 None"""
     client = ready_client()
     if not client:
         return None
@@ -3074,7 +3074,7 @@ def strong_mine(us):
         st.caption(f"상장한 지 얼마 안 됐거나 차트를 못 받은 {miss}종목은 뺐어요.")
 
 def strong_view(us):
-    """강한 추세: 거래대금 30위 안 + 상승 추세 + 시장 상태 + 내 종목 매도 신호"""
+    """강한 추세: 거래대금 30등까지 + 상승 추세 + 시장 상태 + 내 종목 매도 신호"""
     me, box = ("u" if us else "") + "strong", eum_box()["scan"]
     again = st.button("새로 찾기", key=f"{me}_go")
     got = box.get(us)
@@ -3104,7 +3104,7 @@ def strong_view(us):
         x["sub"] = f"거래대금 {x['rank']}위 · {ago} 통과 · {stop_text(x, us)}"
         x["sub2"] = f"📰 {int(x['news'][0][4:6])}/{int(x['news'][0][6:])} {x['news'][1]}" if x.get("news") else ""
         x["size"] = f"{x['cap'] / 1e12:.1f}" if x["cap"] else ""
-    st.markdown(f"**거래대금 {got['count']}위 안에서 찾았어요** ({got['time']})")
+    st.markdown(f"**거래대금 {got['count']}등까지에서 찾았어요** ({got['time']})")
     big = [x for x in got["rows"] if x["big"]]
     for title, tag, part in (("🔥 막 시작된 추세", "new", sorted([x for x in big if fresh(x)], key=lambda x: (x["since"], x["rank"]))),
                              ("📈 추세 이어가는 중", "hold", [x for x in big if not fresh(x)]),
@@ -3116,7 +3116,7 @@ def strong_view(us):
             st.caption("시가총액 4조 5천억 원이 안 되거나 크기를 모르는 종목이에요. 작은 급등주까지 넣은 5년 시험에서는 평균 손실이었으니 조심하세요.")
         result_cards(f"{me}_{tag}", part, 30)
     with st.expander("규칙과 5년 시험 결과"):
-        st.markdown("1. **종목**: 큰 회사이면서 거래대금 30위 안\n2. **시장**: 시장도 상승 추세일 때만 새로 사기\n3. **사기**: 음선이 양선 위로 올라오고 주가가 두 선 위일 때\n"
+        st.markdown("1. **종목**: 큰 회사이면서 거래대금 30등까지\n2. **시장**: 시장도 상승 추세일 때만 새로 사기\n3. **사기**: 음선이 양선 위로 올라오고 주가가 두 선 위일 때\n"
                     "4. **팔기**: 종가가 두 선 아래로 내려오면 다음 날 아침에 모두\n5. **다시 사기**: 두 선 위로 돌아오면 다시\n6. **금액**: 한 종목에 전체의 10분의 1까지")
         st.markdown("한국 주식 2021년 말~2026년 말 시험: 이긴 비율 **32%**, 한 번에 평균 **+3.6%**, 10종목에 나누면 5년 **+78%** (시장 +59%), 중간에 가장 크게 줄었을 때 **-40%**. "
                     "여러 방법 가운데 좋았던 것을 고른 숫자라 실제로는 이보다 못할 수 있어요." + (" 미국 주식으로는 시험하지 않았어요." if us else ""))
@@ -3473,7 +3473,7 @@ def light_stocks(us, client, calm):
                 st.caption(f"상장한 지 얼마 안 됐거나 차트를 못 받은 {len(mine) - len(rows)}종목은 뺐어요.")
     st.markdown("##### 진입 타점 찾기")
     st.caption("⭐ 종합은 신호등이 초록이고 음양도 켜진 종목이에요. 🎯 타점은 먼저달려가 과열로 막 들어가고, 주가가 추세선 위이고, 신호등이 초록인 종목이에요. 마지막으로 장이 끝난 날 기준이에요.")
-    if st.button("찾기 (거래대금 100위 안)", key=f"{me}_go", type="primary"):
+    if st.button("찾기 (거래대금 100등까지)", key=f"{me}_go", type="primary"):
         bar = st.progress(0.0, "거래대금 상위 종목을 고르는 중...")
         top, found = (client.us_rank("amount") if us else client.by_amount())[:100], []
         for i, x in enumerate(top):
@@ -3529,7 +3529,7 @@ def cross_one(rows):
 def cross_view(us):
     """종합선을 처음 뚫은 종목 찾기"""
     me = "ucross" if us else "cross"
-    st.caption("주가가 **종합선 아래에 계속 있다가 처음으로 선 위에서 끝난 날**을 찾아요. " + ("미국 거래대금 100위" if us else "시가총액 300위와 오늘 거래대금 100위") + " 안에서 찾고 1~2분쯤 걸려요. 마지막으로 장이 끝난 날 기준이에요.")
+    st.caption("주가가 **종합선 아래에 계속 있다가 처음으로 선 위에서 끝난 날**을 찾아요. " + ("미국 거래대금 100등까지" if us else "시가총액 300등까지와 오늘 거래대금 100등까지") + "에서 찾고 1~2분쯤 걸려요. 마지막으로 장이 끝난 날 기준이에요.")
     if st.button("찾기", key=f"{me}_go", type="primary"):
         client = ready_client()
         if client:
@@ -3577,7 +3577,7 @@ def cross_view(us):
         st.markdown(f"##### {title} ({len(part)})")
         if part:
             result_cards(f"{me}_{'new' if title[0] == '🆕' else 'old'}", part, 60)
-    st.info("**뚫은 것만으로는 살 까닭이 되지 않았어요.** 2017~2026년 국내 300위 안에서 20일 뒤 평균이 아무 날이나 산 것과 비슷했고, 다시 선 아래로 내려올 때 팔면 네 번 중 세 번은 손실이었어요. 관심종목에 넣어 두고 **종합이 켜지는지** 지켜보는 목록으로 쓰세요." + (" 미국 주식으로는 시험하지 않았어요." if us else ""))
+    st.info("**뚫은 것만으로는 살 까닭이 되지 않았어요.** 2017~2026년 국내 시가총액 300등까지에서 20일 뒤 평균이 아무 날이나 산 것과 비슷했고, 다시 선 아래로 내려올 때 팔면 네 번 중 세 번은 손실이었어요. 관심종목에 넣어 두고 **종합이 켜지는지** 지켜보는 목록으로 쓰세요." + (" 미국 주식으로는 시험하지 않았어요." if us else ""))
 
 def light_view(us=False):
     """시장 신호등과 종목 신호등"""
@@ -5381,7 +5381,7 @@ def watch_list(us):
         small = not usd and x["sec"] != "ETF" and p and 0 < (p.get("cap") or 0) < MID  # 300위 밖은 시험 성적이 나빴음
         want = x.get("want") or 0
         goal = "" if not want else f"원하는 가격 {money(want)}" + ("" if not p else " 도착 ★" if p["price"] <= want else f", {(1 - want / p['price']) * 100:.1f}% 더 내려야")
-        rows.append({"code": x["code"], "name": x["name"], "sec": x["sec"], "rank": watch_rank(y), "price": p["price"] if p else 0, "pct": p["pct"] if p else 0, "none": not p, "sub": f"{x['sec']} · {sign}" if len(order) > 1 and pick == "전체" else sign, "sub2": " · ".join(t for t in ("⚠️ 작은 회사, 조심 (시총 300위 밖)" if small else "", goal, x.get("memo")) if t)})
+        rows.append({"code": x["code"], "name": x["name"], "sec": x["sec"], "rank": watch_rank(y), "price": p["price"] if p else 0, "pct": p["pct"] if p else 0, "none": not p, "sub": f"{x['sec']} · {sign}" if len(order) > 1 and pick == "전체" else sign, "sub2": " · ".join(t for t in ("⚠️ 작은 회사, 조심 (시가총액 300등 밖)" if small else "", goal, x.get("memo")) if t)})
     calm = (lights.get(index) or {}).get("calm")
     if calm is False:
         st.warning("지금은 시장이 120일 평균 아래라, 규칙대로면 **순위가 높아도 새로 사지 않는 때**예요.")
