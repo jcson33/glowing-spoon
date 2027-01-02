@@ -2390,7 +2390,7 @@ def draw_chart(row, where="my", token=""):
     frame(CHART_PAGE.replace("__KEY__", key).replace("__AVG__", f"{avg:.4f}").replace("__DEC__", "2" if usd else "0").replace("__MODE__", "a" if where.startswith(("watch", "uwatch")) or "light" in where and where.endswith(("_see", "_one")) else "g" if "light" in where else "y" if where in ("yang", "uyang") else "n" if where in ("eum", "ueum") else "b" if where in ("bb3", "ubb3", "bb3b", "ubb3b") else "").replace("__TOK__", token), 706)
     chart_feed(row["code"], key)
     market_feed(key, usd)
-    tip = ("분봉은 한국 시간이에요. " if usd else "") + "음양의 황금색 화살표는 양선이 음선을 위로 통과한 날이에요. BB3와 신음양의 빨강 화살표는 MACD 골든크로스, 신음양의 초록 화살표는 주가가 25일 전 볼린저 상한선(18일)을 위(▲)나 아래(▼)로 통과한 날이에요. 가자의 선은 올라가는 동안 초록, 내려가는 동안 빨강이고, 화살표는 색이 바뀐 날이에요. 그 아래 막대는 3중 EMA 오실레이터로, 0보다 크면 오름세예요. 추세는 같은 선을 13일 오른쪽으로 옮긴 것이라 앞으로 13일의 선까지 미리 나와요. 추세의 노랑 ▲는 진입 타점(먼저달려가 과열로 막 들어가고, 주가가 선 위이고, 신호등이 초록), 파랑 ▼는 신호등이 빨강으로 바뀐 날이에요. 종합은 신호등이 초록이고 음양도 켜지면 ▲로 켜지고(그날 거래량이 20일 평균보다 많으면 노랑, 적으면 가짜 신호일 수 있어 회색), 신호등이 빨강이 되면 파랑 ▼로 꺼져요. 켜진 동안 선이 초록이에요. 주황색은 이 종목의 120일 평균선이고, 시장이 120일선 위인지도 차트 왼쪽 위에 나와요. 오늘 색은 장이 끝나야 정해져요. 두 손가락으로 벌리면 커지고, 옆으로 밀면 예전 차트가 나와요."
+    tip = ("분봉은 한국 시간이에요. " if usd else "") + "음양의 황금색 화살표는 양선이 음선을 위로 통과한 날이에요. BB3와 신음양의 빨강 화살표는 MACD 골든크로스, 신음양의 초록 화살표는 주가가 25일 전 볼린저 상한선(18일)을 위(▲)나 아래(▼)로 통과한 날이에요. 가자의 선은 올라가는 동안 초록, 내려가는 동안 빨강이고, 화살표는 색이 바뀐 날이에요. 그 아래 막대는 3중 EMA 오실레이터로, 0보다 크면 오름세예요. 추세는 같은 선을 13일 오른쪽으로 옮긴 것이라 앞으로 13일의 선까지 미리 나와요. 추세의 노랑 ▲는 진입 타점(먼저달려가 과열로 막 들어가고, 주가가 선 위이고, 신호등이 초록), 파랑 ▼는 신호등이 빨강으로 바뀐 날이에요. 종합은 신호등이 초록이고 음양도 켜지면 ▲로 켜지고(노랑은 사는 자리, 회색은 그날 거래량이 20일 평균보다 적거나 주가가 선보다 20% 넘게 위라 조심할 자리), 신호등이 빨강이 되면 파랑 ▼로 꺼져요. 켜진 동안 선이 초록이에요. 주황색은 이 종목의 120일 평균선이고, 시장이 120일선 위인지도 차트 왼쪽 위에 나와요. 오늘 색은 장이 끝나야 정해져요. 두 손가락으로 벌리면 커지고, 옆으로 밀면 예전 차트가 나와요."
     if sig is None or df["signal"].isna().all():
         st.caption(f"상장한 지 얼마 안 돼 가격이 {len(df)}일 치뿐이라 BB3와 MACD는 아직 다 나오지 않아요. {tip}")
         return
@@ -2452,7 +2452,7 @@ function calc(){bars=group();by={};const c=bars.map(b=>b.close),e1=ema(c,12),e2=
   // 진입 타점: 먼저달려가 과열(-20 위)로 막 들어가고, 주가가 추세선 위이고, 오실레이터가 초록 신호. 팔 자리: 오실레이터가 0 아래로
   hit=bars.filter((b,i)=>i&&b.tr!=null&&b.wr!=null&&bars[i-1].wr!=null&&b.wr>=-20&&bars[i-1].wr<-20&&b.close>b.tr&&b.tx>0&&b.tx>b.ts);out=bars.filter((b,i)=>i&&b.tx!=null&&bars[i-1].tx!=null&&b.tx<=0&&bars[i-1].tx>0);
   // 종합: 신호등이 초록이고 음양도 켜지면(양선이 음선 위) 켜지고, 신호등이 빨강이 되면 꺼짐
-  inA=[];inW=[];outA=[];let hA=false,nA=0;bars.forEach((b,i)=>{b.oa=null;b.pw=null;if(i>=20){let z=0;for(let j=i-20;j<i;j++)z+=bars[j].v;if(z>0)b.pw=b.v*20/z}if(b.e==null||b.y==null||b.tx==null)return;if(!hA&&b.tx>0&&b.tx>b.ts&&b.y>b.e){hA=true;nA=0;(b.pw!=null&&b.pw<1?inW:inA).push(b)}else if(hA&&b.tx<=0){hA=false;nA=0;outA.push(b)}nA++;b.oa=hA;b.na=nA});
+  inA=[];inW=[];outA=[];let hA=false,nA=0;bars.forEach((b,i)=>{b.oa=null;b.pw=null;if(i>=20){let z=0;for(let j=i-20;j<i;j++)z+=bars[j].v;if(z>0)b.pw=b.v*20/z}if(b.e==null||b.y==null||b.tx==null)return;if(!hA&&b.tx>0&&b.tx>b.ts&&b.y>b.e){hA=true;nA=0;(b.pw!=null&&b.pw<1||b.close/b.g0-1>.2?inW:inA).push(b)}else if(hA&&b.tx<=0){hA=false;nA=0;outA.push(b)}nA++;b.oa=hA;b.na=nA});
   const over=(b,i)=>i&&b.macd!=null&&bars[i-1].macd!=null;gold=bars.filter((b,i)=>over(b,i)&&b.macd>b.sig&&bars[i-1].macd<=bars[i-1].sig);dead=bars.filter((b,i)=>over(b,i)&&b.macd<b.sig&&bars[i-1].macd>=bars[i-1].sig)}
 const when=t=>{if(typeof t!=='number')return t.replaceAll('-','.');const d=new Date(t*1000).toISOString();return d.slice(2,10).replaceAll('-','.')+' '+d.slice(11,16)};
 const RN={n:[[130,'1일'],[390,'3일'],[0,'전체']],q:[[80,'3일'],[132,'5일'],[0,'전체']],h:[[36,'5일'],[72,'10일'],[0,'전체']],d:[[60,'3달'],[120,'6달'],[250,'1년'],[750,'3년'],[0,'전체']]};
@@ -2470,7 +2470,7 @@ function flowBox(b){const e=$('f');if(!flows.length||!b)return;let i=unit==='d'?
 function key(){for(const b of $('k').children)b.classList.toggle('on',b.dataset.k===mode)}
 function legend(b){b=b||bars[bars.length-1];if(!b){$('t').textContent=day()?'분봉을 불러오는 중이에요. 몇 초만 기다려 주세요.':'';for(let i=0;i<4;i++)$('n'+i).innerHTML='';return}const i=bars.indexOf(b),p=i>0?bars[i-1].close:b.open,r=(b.close/p-1)*100,x=(c,t,v)=>`<span style="color:${c}">${t}${v==null?'':' '+v}</span>`,f=v=>v==null?null:fmt(v),g=v=>v==null?null:v.toFixed(1);
   $('t').innerHTML=`<b>${fmt(b.close)}</b> <span style="color:${r>0?RED:r<0?BLUE:'inherit'};font-weight:700">${r>0?'+':''}${r.toFixed(2)}%</span> ${when(b.time).slice(typeof b.time==='number'?0:2)}<br>시 ${fmt(b.open)} 고 ${fmt(b.high)} 저 ${fmt(b.low)} 거래 ${vol(b.v)}`;
-  flowBox(b);$('n0').innerHTML=mode==='a'?(b.oa==null?x('var(--s)','종합: 자료가 모자라요'):x(b.oa?GREEN:'var(--s)',b.oa?'종합 켜짐':'종합 꺼짐',`${b.na}${{d:'일',w:'주',m:'달'}[unit]||'칸'}째`)+x(b.tx<=0?RED:b.tx>b.ts?GREEN:GOLD,'● 신호등')+x(b.y>b.e?GREEN:RED,'● 음양')+(inA.includes(b)?x(GOLD,`▲ 사는 자리${b.pw==null?'':`, 거래량 ${b.pw.toFixed(1)}배`}`):inW.includes(b)?x('#8b93a1',`▲ 거래량 ${b.pw.toFixed(1)}배 부족`):outA.includes(b)?x(BLUE,'▼ 파는 자리'):'')+'<br>'+x(MAC,`120${{d:'일',w:'주',m:'달'}[unit]||'칸'}선`,b.ma==null?'자료 부족':f(b.ma))+(b.ma==null?'':b.close>b.ma?x(RED,'주가가 위'):x(BLUE,'주가가 아래'))+(k=>unit==='d'&&k!=null?x(k?RED:BLUE,`시장은 120일선 ${k?'위':'아래'}`):'')(calm[b.time]??(b===bars[bars.length-1]?calm.last:null))):mode==='t'?x(MAC,'추세 12',f(b.tr))+(b.tr==null?'':b.close>b.tr?x(RED,'주가가 선 위'):x(BLUE,'주가가 선 아래'))+(hit.includes(b)?x(GOLD,'▲ 진입 타점'):out.includes(b)?x(BLUE,'▼ 팔 자리'):''):mode==='g'?(b.go==null?x('var(--s)','가자'):x(b.gd>0?GREEN:RED,'가자',f(b.go))+x(b.gd>0?GREEN:RED,`${b.gd>0?'오름':'내림'} ${b.gn}${{d:'일',w:'주',m:'달'}[unit]||'칸'}째`)):mode==='n'?x('var(--i)','음',f(b.f))+x(PINK,'양',f(b.s))+(spot(i)?x(...spot(i)):''):mode==='y'?x(YANG,'양',f(b.y))+x(EUM,'음',f(b.e)):x('#1fa971','BB3 하단',f(b.lo))+x('#f59e0b','5선')+x('#94a3b8','20선');
+  flowBox(b);$('n0').innerHTML=mode==='a'?(b.oa==null?x('var(--s)','종합: 자료가 모자라요'):x(b.oa?GREEN:'var(--s)',b.oa?'종합 켜짐':'종합 꺼짐',`${b.na}${{d:'일',w:'주',m:'달'}[unit]||'칸'}째`)+x(b.tx<=0?RED:b.tx>b.ts?GREEN:GOLD,'● 신호등')+x(b.y>b.e?GREEN:RED,'● 음양')+(inA.includes(b)?x(GOLD,`▲ 사는 자리${b.pw==null?'':`, 거래량 ${b.pw.toFixed(1)}배`}`):inW.includes(b)?x('#8b93a1','▲ 조심: '+[b.pw!=null&&b.pw<1?`거래량 ${b.pw.toFixed(1)}배 부족`:'',b.close/b.g0-1>.2?`선+${((b.close/b.g0-1)*100).toFixed(0)}% 과열`:''].filter(Boolean).join(', ')):outA.includes(b)?x(BLUE,'▼ 파는 자리'):'')+'<br>'+x(MAC,`120${{d:'일',w:'주',m:'달'}[unit]||'칸'}선`,b.ma==null?'자료 부족':f(b.ma))+(b.ma==null?'':b.close>b.ma?x(RED,'주가가 위'):x(BLUE,'주가가 아래'))+(k=>unit==='d'&&k!=null?x(k?RED:BLUE,`시장은 120일선 ${k?'위':'아래'}`):'')(calm[b.time]??(b===bars[bars.length-1]?calm.last:null))):mode==='t'?x(MAC,'추세 12',f(b.tr))+(b.tr==null?'':b.close>b.tr?x(RED,'주가가 선 위'):x(BLUE,'주가가 선 아래'))+(hit.includes(b)?x(GOLD,'▲ 진입 타점'):out.includes(b)?x(BLUE,'▼ 팔 자리'):''):mode==='g'?(b.go==null?x('var(--s)','가자'):x(b.gd>0?GREEN:RED,'가자',f(b.go))+x(b.gd>0?GREEN:RED,`${b.gd>0?'오름':'내림'} ${b.gn}${{d:'일',w:'주',m:'달'}[unit]||'칸'}째`)):mode==='n'?x('var(--i)','음',f(b.f))+x(PINK,'양',f(b.s))+(spot(i)?x(...spot(i)):''):mode==='y'?x(YANG,'양',f(b.y))+x(EUM,'음',f(b.e)):x('#1fa971','BB3 하단',f(b.lo))+x('#f59e0b','5선')+x('#94a3b8','20선');
   $('n1').innerHTML=mode==='g'?(b.tx==null?x('var(--s)','3중 EMA 오실레이터 12'):x(b.tu?GREEN:RED,'오실레이터 12',b.tx.toFixed(2))+x(SIG,'시그널',b.ts.toFixed(2))+(b.tx<=0?x(RED,'● 빨강 신호'):b.tx>b.ts?x(GREEN,'● 초록 신호'):x(GOLD,'● 노랑 신호'))):mode!=='b'?'':x(MAC,'MACD',f(b.macd))+x(SIG,'시그널',f(b.sig));$('n2').innerHTML=mode!=='b'&&mode!=='g'?x(YANG,'먼저달려 14',g(b.wr)):'';$('n3').innerHTML=mode!=='b'&&mode!=='g'?x(YANG,'달',g(b.dal))+x(EUM,'려',g(b.ryeo)):''}
 // 칸마다 이름표를 그 칸의 왼쪽 위에 둠
 function place(){let y=0;const id=mode!=='b'&&mode!=='g'?[0,2,3]:[0,1];chart.panes().forEach((p,i)=>{$('n'+id[i]).style.top=y+3+'px';y+=p.getHeight()+1})}
@@ -2506,7 +2506,7 @@ function build(){if(chart)chart.remove();S={};const Y=mode!=='b',N=mode==='n',T=
   // 화면에 보이는 동안의 최고·최저가
   const peak={paneViews:()=>[{zOrder:()=>'top',renderer:()=>({draw:t=>t.useMediaCoordinateSpace(z=>{const v=chart.timeScale().getVisibleLogicalRange(),c=z.context,n=bars.length;if(!v||!n)return;let a=null,l=null;
     for(let i=Math.max(0,Math.ceil(v.from));i<=Math.min(n-1,Math.floor(v.to));i++){const b=bars[i];if(!a||b.high>a.high)a=b;if(!l||b.low<l.low)l=b}if(!a||a===l)return;const now=bars[n-1].close;c.save();c.font='600 11px sans-serif';
-    for(const [b,p,name,col,dy] of [[a,a.high,'최고',RED,-5],[l,l.low,'최저',BLUE,27]]){const x=chart.timeScale().timeToCoordinate(b.time),y=S.k.priceToCoordinate(p);if(x===null||y===null)continue;const m=when(b.time).split(' ')[0].split('.').slice(1).map(Number).join('/'),s=`${name} ${fmt(p)} (${now>=p?'+':''}${((now/p-1)*100).toFixed(1)}%, ${m})`,w=c.measureText(s).width;c.fillStyle=col;c.fillText(s,Math.max(2,Math.min(x-w/2,z.mediaSize.width-w-2)),Math.max(30,Math.min(y+dy,z.mediaSize.height-3)))}c.restore()})})}]};
+    for(const [b,p,name,col,dy] of [[a,a.high,'최고',RED,-5],[l,l.low,'최저',BLUE,27]]){const x=chart.timeScale().timeToCoordinate(b.time),y=S.k.priceToCoordinate(p);if(x===null||y===null)continue;const m=when(b.time).split(' ')[0].split('.').slice(1).map(Number).join('/'),s=`${name} ${fmt(p)} (${now>=p?'+':''}${((now/p-1)*100).toFixed(1)}%, ${m})`,w=c.measureText(s).width;c.fillStyle=col;c.fillText(s,Math.max(2,Math.min(x-w/2,z.mediaSize.width-w-2)),Math.max(mode==='a'?50:30,Math.min(y+dy,z.mediaSize.height-3)))}c.restore()})})}]};
   S.k.attachPrimitive(peak);
   // 화살표. 차트 도구의 화살표는 칸을 납작하게 만들어서 직접 그림. z는 크기, up이 거짓이면 아래로
   const arrows=(ser,list)=>({paneViews:()=>[{zOrder:()=>'top',renderer:()=>({draw:t=>t.useMediaCoordinateSpace(q=>{const c=q.context,ts=chart.timeScale();c.save();
@@ -3327,30 +3327,35 @@ def light_one(rows):
     mid = lambda n: (pd.Series([r["high"] for r in rows], dtype=float).rolling(n).max() + pd.Series([r["low"] for r in rows], dtype=float).rolling(n).min()) / 2
     vol = pd.Series([r.get("vol") or 0 for r in rows], dtype=float)
     push = (vol / vol.shift(1).rolling(20).mean().where(lambda v: v > 0)).to_numpy()  # 그날 거래량이 앞 20일 평균의 몇 배인지
-    above, one, one_days, began = (mid(26) > mid(52).shift(25)).to_numpy(), False, 0, None  # 종합: 초록이고 음양도 켜지면 켜지고, 빨강이면 꺼짐
+    above, one, one_days, began, far = (mid(26) > mid(52).shift(25)).to_numpy(), False, 0, None, 0.0  # 종합: 초록이고 음양도 켜지면 켜지고, 빨강이면 꺼짐
     for i in range(76, len(lamp)):
         was, one = one, lamp[i] > 0 if one else bool(lamp[i] == 2 and above[i])
         one_days = one_days + 1 if was == one else 1
         if one and not was:
-            began = float(push[i]) if push[i] == push[i] else None
+            began, far = float(push[i]) if push[i] == push[i] else None, float(close.iloc[i] / x.iloc[i] - 1) * 100  # 켜진 날 종가가 선보다 몇 % 위였는지
     k = len(lamp) - 1
     while k > 40 and lamp[k - 1] == lamp[-1]:
         k -= 1
-    return {"lamp": int(lamp[-1]), "since": None if k == 40 else len(lamp) - k, "turn": rows[k]["date"], "osc": float(osc.iloc[-1]), "hit": hit, "above": bool(above[-1]), "one": bool(one), "push": began if one else None, "ma": bool(close.iloc[-1] > close.iloc[-120:].mean()) if len(rows) >= 120 else None, "one_days": one_days, "line": float(x.iloc[-14]), "price": float(close.iloc[-1]),
+    return {"lamp": int(lamp[-1]), "since": None if k == 40 else len(lamp) - k, "turn": rows[k]["date"], "osc": float(osc.iloc[-1]), "hit": hit, "above": bool(above[-1]), "one": bool(one), "push": began if one else None, "far": far if one else 0.0, "ma": bool(close.iloc[-1] > close.iloc[-120:].mean()) if len(rows) >= 120 else None, "one_days": one_days, "line": float(x.iloc[-14]), "price": float(close.iloc[-1]),
             "pct": float(close.iloc[-1] / close.iloc[-2] - 1) * 100}
 
 LAMPS = ("🔴", "🟡", "🟢")
 
 def light_text(y):
     ago = "오래전부터" if y["since"] is None else f"{int(y['turn'][4:6])}/{int(y['turn'][6:])}부터 {y['since']}일째"
-    return f"{LAMPS[y['lamp']]} {ago} · 종합 " + (f"{'켜짐' if y['one'] else '꺼짐'} {y['one_days']}일째" + (f", 거래량 {y['push']:.1f}배" + ("" if y["push"] >= 1 else " 부족") if y["one"] and y["one_days"] <= 3 and y["push"] is not None else "") if y["one_days"] else "자료 부족")
+    return f"{LAMPS[y['lamp']]} {ago} · 종합 " + (f"{'켜짐' if y['one'] else '꺼짐'} {y['one_days']}일째" + ("" if not y["one"] or y["one_days"] > 3 else f", ⚠️ {sign_doubt(y)}" if sign_doubt(y) else f", 거래량 {y['push']:.1f}배" if y["push"] is not None else "") if y["one_days"] else "자료 부족")
+
+def sign_doubt(y):
+    """막 켜진 신호가 가짜일 수 있는 까닭. 없으면 빈 글"""
+    out = [f"거래량 {y['push']:.1f}배로 부족"] if y["push"] is not None and y["push"] < 1 else []
+    return ", ".join(out + ([f"선보다 {y['far']:.0f}% 위라 과열"] if y["far"] > 20 else []))
 
 def light_word(y, calm):
     """종합 신호를 한마디로: (제목, 설명)"""
     if not y["one_days"]:
         return "자료 부족", "상장한 지 얼마 안 돼 아직 판단할 수 없어요."
-    if y["one"] and y["one_days"] <= 3 and y["push"] is not None and y["push"] < 1:
-        return "⚠️ 막 켜졌지만 거래량이 부족해요", f"켜진 날 거래량이 20일 평균의 {y['push']:.1f}배라 가짜 신호일 수 있어요. 규칙대로면 사지 않아요."
+    if y["one"] and y["one_days"] <= 3 and sign_doubt(y):
+        return "⚠️ 막 켜졌지만 조심할 신호예요", f"{sign_doubt(y)}. 이런 신호는 성적이 나빴어서 규칙대로면 사지 않아요."
     if y["one"] and y["one_days"] <= 3:
         return ("⭐ 막 켜졌어요", "규칙대로면 사는 자리예요.") if calm else ("⭐ 막 켜졌지만 시장이 약해요", "시장이 120일 평균 아래라 규칙대로면 새로 사지 않아요.")
     if y["one"]:
@@ -3476,8 +3481,8 @@ def light_view(us=False):
                     "한국 큰 종목 2017~2026년 시험: 100번 중 **35번** 이겼고, 이길 때 평균 **+29.5%**, 질 때 **-9.0%**, 1년 평균 **+12%** (시장 +9%), 가장 크게 줄었을 때 **-41%** (시장 -47%). 여러 방법 가운데 좋았던 것을 고른 숫자라 실제로는 이보다 못할 수 있어요."
                     + (" 미국 주식으로는 시험하지 않았어요." if us else ""))
     with st.expander("⭐ 종합 규칙과 10년 시험 결과"):
-        st.markdown("신호등의 빠른 신호와 음양의 큰 흐름을 하나로 합쳤어요.\n\n1. **사기**: 시장이 120일 평균 위이고, 신호등이 초록이고, 음양도 켜졌고, **켜진 날 거래량이 앞 20일 평균보다 많을 때** 다음 날 아침\n2. **팔기**: 신호등이 🔴 빨강이 되면 다음 날 아침에 모두\n3. **금액**: 한 종목에 전체의 10분의 1까지\n\n"
-                    "한국 큰 종목 2017~2026년 시험: 100번 중 **40번** 이겼고, 1년 평균 **+18%** (거래량을 안 보면 +12%, 시장 +9%), 가장 크게 줄었을 때 **-32%** (시장 -47%). 가장 잘된 30번을 빼면 이익이 없었어요. 여러 방법 가운데 고른 숫자라 실제로는 이보다 못할 수 있어요."
+        st.markdown("신호등의 빠른 신호와 음양의 큰 흐름을 하나로 합쳤어요.\n\n1. **사기**: 시장이 120일 평균 위이고, 신호등이 초록이고, 음양도 켜졌고, **켜진 날 거래량이 앞 20일 평균보다 많고, 주가가 종합선보다 20% 넘게 위가 아닐 때** 다음 날 아침\n2. **팔기**: 신호등이 🔴 빨강이 되면 다음 날 아침에 모두\n3. **금액**: 한 종목에 전체의 10분의 1까지\n\n"
+                    "한국 큰 종목 2017~2026년 시험: 100번 중 **41번** 이겼고, 1년 평균 **+18%** (거래량과 과열을 안 보면 +12%, 시장 +9%), 가장 크게 줄었을 때 **-25%** (시장 -47%). 가장 잘된 30번을 빼면 이익이 없었어요. 여러 방법 가운데 고른 숫자라 실제로는 이보다 못할 수 있어요."
                     + (" 미국 주식으로는 시험하지 않았어요." if us else ""))
     st.markdown("**시장 신호등 쓰는 법**\n\n1. 초록 하나에 투자금의 20%씩이에요. 초록 3개면 60%만 주식으로 두어요.\n2. 장이 끝난 뒤 개수가 바뀌었을 때만 다음 날 맞춰요.\n3. 전체에서 주식을 얼마나 둘지 정하는 것이고, 종목은 종목 신호등으로 봐요.")
     if y["log"]:
@@ -5110,7 +5115,7 @@ def watch_sector(code, name):
 
 @st.cache_resource
 def watch_box():
-    return {"list": None, "sign3": {}, "busy": False, "tried": 0.0, "lock": threading.Lock()}
+    return {"list": None, "sign4": {}, "busy": False, "tried": 0.0, "lock": threading.Lock()}
 
 def watch_load():
     """[{code, name, sec, want, memo}]"""
@@ -5147,8 +5152,8 @@ def watch_put(items, message):
 def watch_lights(codes):
     """{코드: 종합 신호}. 가진 것을 바로 돌려주고 오래된 것은 뒤에서 새로 계산"""
     box = watch_box()
-    box.setdefault("sign3", {})  # 90일로 계산한 옛날 값은 쓰지 않음
-    old = [c for c in codes if time.time() - box["sign3"].get(c, (0, None))[0] > 900]
+    box.setdefault("sign4", {})  # 90일로 계산한 옛날 값은 쓰지 않음
+    old = [c for c in codes if time.time() - box["sign4"].get(c, (0, None))[0] > 900]
     with box["lock"]:
         start = old and not box["busy"] and time.time() - box["tried"] > 5
         if start:
@@ -5168,12 +5173,12 @@ def watch_lights(codes):
                                 if c in ("069500", "US:AMS:SPY"):  # 차트에서 날마다 시장이 위였는지 보이게
                                     end = [z["close"] for z in done]
                                     y["days"] = ";".join(f"{z['date'][2:]}{int(z['close'] > sum(end[i - 119:i + 1]) / 120)}" for i, z in enumerate(done) if i >= 119)
-                            box["sign3"][c] = (time.time(), y)
+                            box["sign4"][c] = (time.time(), y)
                         time.sleep(0.06)
             finally:
                 box["busy"] = False
         threading.Thread(target=work, daemon=True).start()
-    return {c: box["sign3"][c][1] for c in codes if c in box["sign3"]}
+    return {c: box["sign4"][c][1] for c in codes if c in box["sign4"]}
 
 @st.fragment(run_every=5)
 def market_feed(key, us):
@@ -5201,7 +5206,7 @@ def watch_star(x):
             return
         st.rerun()
 
-WATCH_STEPS = ("⭐ 막 켜짐 + 거래량 확인: 규칙의 사는 자리", "⚠️ 막 켜졌지만 거래량 부족: 가짜 신호 조심", "🟢 켜짐, 오르는 힘이 강함", "🟡 켜짐, 힘이 약해짐", "🟢 꺼짐, 음양이 켜지면 사는 자리", "🟡 꺼짐, 더 기다리기", "🔴 빨강, 사지 않기", "신호 확인 중")
+WATCH_STEPS = ("⭐ 막 켜짐 + 거래량 확인: 규칙의 사는 자리", "⚠️ 막 켜졌지만 거래량 부족이나 과열: 사지 않기", "🟢 켜짐, 오르는 힘이 강함", "🟡 켜짐, 힘이 약해짐", "🟢 꺼짐, 음양이 켜지면 사는 자리", "🟡 꺼짐, 더 기다리기", "🔴 빨강, 사지 않기", "신호 확인 중")
 
 def watch_rank(y):
     """매수 우선 순위: (단계, 120일선 아래면 뒤로, 단계 안에서의 차례). 막 켜진 것은 최근 것부터, 나머지는 오르는 힘이 큰 것부터"""
@@ -5209,7 +5214,7 @@ def watch_rank(y):
         return 7, 0, 0
     low = int(y.get("ma") is False)
     if y["one"] and y["one_days"] <= 3:
-        return int(y["push"] is not None and y["push"] < 1), low, y["one_days"] - min(max(y["osc"], 0), 9) / 10
+        return int(bool(sign_doubt(y))), low, y["one_days"] - min(max(y["osc"], 0), 9) / 10
     return (2 if y["lamp"] == 2 else 3) if y["one"] else {2: 4, 1: 5, 0: 6}[y["lamp"]], low, -y["osc"]
 
 @st.fragment(run_every=5)
@@ -5239,7 +5244,7 @@ def watch_list(us):
         money = lambda v: f"${v:,.2f}" if usd else f"{v:,.0f}원"
         sign = "신호 확인 중" if y is None else "신호 자료 부족" if "lamp" not in y else f"{LAMPS[y['lamp']]} 종합 {'켜짐' if y['one'] else '꺼짐'} {y['one_days']}일째" if y and y["one_days"] else "신호 자료 부족"
         if y and y.get("one") and y["one_days"] <= 3:
-            sign = f"{'⚠️' if watch_rank(y)[0] else '⭐'} 종합이 막 켜짐 ({y['one_days']}일째)" + (f", 거래량 {y['push']:.1f}배" if y["push"] is not None else "")
+            sign = f"{'⚠️' if watch_rank(y)[0] else '⭐'} 종합이 막 켜짐 ({y['one_days']}일째)" + (f", {sign_doubt(y)}" if sign_doubt(y) else f", 거래량 {y['push']:.1f}배" if y["push"] is not None else "")
         if y and y.get("ma") is not None:
             sign += " · 120일선 " + ("위" if y["ma"] else "아래")
         want = x.get("want") or 0
@@ -5335,7 +5340,7 @@ def watch_tab(us=False):
                 watch_put([y for y in items if y["code"] != x["code"]], f"{x['name']}: 관심종목에서 뺐어요")
     watch_list(us)
     if mine:
-        st.caption("순위는 종합 신호로 저절로 바뀌어요. 막 켜졌고 그날 거래량이 20일 평균보다 많은 종목이 맨 위예요. 같은 칸에서는 120일선 위인 것이 먼저이고, 그다음은 오르는 힘이 큰 것부터예요. 신호는 마지막으로 장이 끝난 날 기준이고, 꼭 오른다는 뜻은 아니에요. 종목을 누르면 차트가 나와요.")
+        st.caption("순위는 종합 신호로 저절로 바뀌어요. 막 켜졌고 거래량이 충분하며 과열이 아닌 종목이 맨 위예요. 같은 칸에서는 120일선 위인 것이 먼저이고, 그다음은 오르는 힘이 큰 것부터예요. 신호는 마지막으로 장이 끝난 날 기준이고, 꼭 오른다는 뜻은 아니에요. 종목을 누르면 차트가 나와요.")
 
 @st.fragment
 def country(us):
