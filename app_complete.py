@@ -2507,8 +2507,8 @@ function build(){if(chart)chart.remove();S={};let pn=0;const B=SUB(H('b')),T=SUB
   S.up=ln('#94a3b8',1,0,{lineStyle:2});S.mid=ln('#94a3b8',1);S.lo=ln('#1fa971',1.5);S.m5=ln('#f59e0b',1);
   S.e=ln(EUM,1.5);S.y=ln(YANG,1.5);S.s=ln(PINK,2);S.f=ln(BLACK,2);S.go=ln(GREEN,3);S.tr=ln(MAC,2.5);S.e30=ln(TEAL,2,0,{autoscaleInfoProvider:()=>null});
   S.k=chart.addSeries(L.CandlestickSeries,{upColor:RED,borderUpColor:RED,wickUpColor:RED,downColor:BLUE,borderDownColor:BLUE,wickDownColor:BLUE,priceFormat:pf},0);
-  // 여러 개를 겹치면 멀리 있는 선 때문에 봉이 눌리므로, 봉(과 BB3 하단)에 맞춰 확대함. 그 밖의 선은 화면 밖으로 나갈 수 있음
-  if(mode.length>1){for(const k of ['up','mid','m5','e','y','s','f','go','tr'])S[k].applyOptions({autoscaleInfoProvider:()=>null});S.k.applyOptions({autoscaleInfoProvider:o=>{const r=o();if(r&&r.priceRange){const d=(r.priceRange.maxValue-r.priceRange.minValue)*.06;r.priceRange={minValue:r.priceRange.minValue-d,maxValue:r.priceRange.maxValue+d}}return r}})}
+  // 여러 개를 겹치거나 종합·가자·추세만 볼 때, 멀리 있는 선 때문에 봉이 눌리므로, 봉(과 BB3 하단)에 맞춰 확대함. 그 밖의 선은 화면 밖으로 나갈 수 있음
+  if(mode.length>1||/[agt]/.test(mode)){for(const k of ['up','mid','m5','e','y','s','f','go','tr'])S[k].applyOptions({autoscaleInfoProvider:()=>null});S.k.applyOptions({autoscaleInfoProvider:o=>{const r=o();if(r&&r.priceRange){const d=(r.priceRange.maxValue-r.priceRange.minValue)*.06;r.priceRange={minValue:r.priceRange.minValue-d,maxValue:r.priceRange.maxValue+d}}return r}})}
   if(AVG)S.k.createPriceLine({price:AVG,color:'#a855f7',lineWidth:2,lineStyle:2,axisLabelVisible:true,title:'내 평균'});
   if(B){S.h=chart.addSeries(L.HistogramSeries,{...q,lastValueVisible:true},pB);S.macd=ln(MAC,1,pB);S.sig=ln(SIG,1,pB);S.macd.priceScale().applyOptions({scaleMargins:{top:.24,bottom:.12}})}
   // 과열은 살구색, 침체는 하늘색으로 채움
