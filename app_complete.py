@@ -2387,7 +2387,7 @@ def draw_chart(row, where="my", token=""):
     money = lambda v: f"${v:,.2f}" if usd else f"{v:,.0f}원"
     key = hashlib.md5(f"{where}_{row['code']}".encode()).hexdigest()[:10]
     avg = round(float(row.get("avg") or 0), 4 if usd else 0)
-    frame(CHART_PAGE.replace("__KEY__", key).replace("__AVG__", f"{avg:.4f}").replace("__DEC__", "2" if usd else "0").replace("__MODE__", "a" if where.startswith(("watch", "uwatch")) or "light" in where and where.endswith(("_see", "_one")) else "g" if "light" in where else "y" if where in ("yang", "uyang") else "n" if where in ("eum", "ueum") else "b" if where in ("bb3", "ubb3", "bb3b", "ubb3b") else "").replace("__TOK__", token), 706)
+    frame(CHART_PAGE.replace("__KEY__", key).replace("__AVG__", f"{avg:.4f}").replace("__DEC__", "2" if usd else "0").replace("__MODE__", "a" if where.startswith(("watch", "uwatch", "cross", "ucross")) or "light" in where and where.endswith(("_see", "_one")) else "g" if "light" in where else "y" if where in ("yang", "uyang") else "n" if where in ("eum", "ueum") else "b" if where in ("bb3", "ubb3", "bb3b", "ubb3b") else "").replace("__TOK__", token), 706)
     chart_feed(row["code"], key)
     market_feed(key, usd)
     tip = ("분봉은 한국 시간이에요. " if usd else "") + "차트 단추는 여러 개를 같이 켤 수 있고, 켜진 것을 다시 누르면 꺼져요. 두 개부터는 봉이 크게 보이게 아래 보조지표 칸이 숨어요. 음양의 황금색 화살표는 양선이 음선을 위로 통과한 날이에요. BB3와 신음양의 빨강 화살표는 MACD 골든크로스, 신음양의 초록 화살표는 주가가 25일 전 볼린저 상한선(18일)을 위(▲)나 아래(▼)로 통과한 날이에요. 가자의 선은 올라가는 동안 초록, 내려가는 동안 빨강이고, 화살표는 색이 바뀐 날이에요. 그 아래 막대는 3중 EMA 오실레이터로, 0보다 크면 오름세예요. 추세는 같은 선을 13일 오른쪽으로 옮긴 것이라 앞으로 13일의 선까지 미리 나와요. 추세의 노랑 ▲는 진입 타점(먼저달려가 과열로 막 들어가고, 주가가 선 위이고, 신호등이 초록), 파랑 ▼는 신호등이 빨강으로 바뀐 날이에요. 종합은 신호등이 초록이고 음양도 켜지면 ▲로 켜지고(노랑은 사는 자리, 회색은 그날 거래량이 20일 평균보다 적거나 주가가 선보다 20% 넘게 위라 조심할 자리), 신호등이 빨강이 되면 파랑 ▼로 꺼져요. 켜진 동안 선이 초록이에요. 시장이 120일선 위인지는 차트 왼쪽 위에 나와요. 오늘 색은 장이 끝나야 정해져요. 두 손가락으로 벌리면 커지고, 옆으로 밀면 예전 차트가 나와요."
@@ -3502,6 +3502,83 @@ def light_stocks(us, client, calm):
         st.markdown(f"**🟢 3일 안에 초록이 된 종목 {len(fresh)}개**")
         result_cards(f"{me}_new", fresh, 40)
 
+# 시가총액 300위 안 (2026년 12월 30일). 작은 종목은 시험 성적이 나빠서 찾지 않음
+TOP300 = "005930 000660 402340 373220 207940 005380 009150 032830 068270 105560 028260 000270 012330 055550 012450 034730 006400 034020 086790 329180 066570 000810 035420 010120 011200 005490 018260 316140 298040 267260 051910 010130 009540 015760 086280 096770 003670 033780 042660 017670 003550 042700 272210 006800 024110 035720 010140 028050 196170 307950 267250 247540 0126Z0 030200 005830 278470 010950 180640 003490 047810 277810 086520 323410 064400 047050 000720 079550 443060 000150 259960 005940 071050 011070 003230 352820 064350 161390 090430 006260 326030 016360 000500 036930 021240 078930 032640 009830 000250 039490 128940 000100 007660 000880 029780 047040 271560 241560 377300 175330 004020 010060 062040 053800 267270 310210 108490 001440 138930 036570 058470 008930 028300 018880 222800 454910 353200 001450 192820 002380 022100 001040 039030 088350 051900 034220 011790 403870 240810 012750 036460 031980 009420 000990 028670 052690 302440 103590 111770 066970 298380 035250 161890 007340 011780 097950 450080 085620 457190 181710 006360 020150 004990 087010 251270 011170 226950 004170 141080 031210 437730 017800 004800 139130 145020 082740 282330 058610 140410 214450 218410 026960 178320 005850 319660 095340 030530 009970 489790 005440 004370 204320 041510 383220 003690 001720 319400 023530 002790 089860 010170 139480 281820 000240 014680 068760 112610 018670 095610 064760 375500 336260 237690 279570 078600 035900 257720 214370 263750 131290 357780 007070 294870 006040 229640 023590 030000 347850 020560 098460 069960 462870 214150 080220 007810 005290 081660 051600 000120 440110 347700 323280 084370 073240 001800 032820 483650 036540 439260 103140 067310 001430 011210 006280 007390 083650 293490 100790 008770 204270 950260 0009K0 003380 043260 001120 006120 445680 012630 232140 071970 475150 195940 060370 096530 415640 322000 005070 280360 007310 298020 468530 0091L0 001740 241710 099320 039200 069620 328130 290650 131970 140860 089030 121600 295310 192080 086450 120110 097230 300720 003240 082920 420770 356860 003540 032500 000080 476830 030190 003090 056190 065350"
+
+def cross_one(rows):
+    """주가가 종합선(3중 EMA 12) 아래에 있다가 처음 위에서 끝난 날. 지금도 위에 있고 뚫은 지 3일 안일 때만. 장이 끝난 날까지만 봄"""
+    rows = closed_days(rows)
+    if len(rows) < 70:
+        return None
+    line = close = pd.Series([r["close"] for r in rows], dtype=float)
+    for _ in range(3):
+        line = line.ewm(span=12, adjust=False).mean()
+    up, j = (close > line).tolist(), len(rows) - 1
+    while j > 40 and up[j]:
+        j -= 1
+    age = len(rows) - 1 - j  # 1이면 마지막 장에 뚫음
+    if up[j] or not 1 <= age <= 3:
+        return None
+    k = j
+    while k >= 40 and not up[k]:
+        k -= 1
+    first, vol = j + 1, [r.get("vol") or 0 for r in rows]
+    mean = sum(vol[first - 20:first]) / 20
+    return {"age": age, "below": j - k, "long": k < 40, "day": rows[first]["date"], "push": vol[first] / mean if mean > 0 else None, "over": float(close.iloc[-1] / line.iloc[-1] - 1) * 100}
+
+def cross_view(us):
+    """종합선을 처음 뚫은 종목 찾기"""
+    me = "ucross" if us else "cross"
+    st.caption("주가가 **종합선 아래에 계속 있다가 처음으로 선 위에서 끝난 날**을 찾아요. " + ("미국 거래대금 100위" if us else "시가총액 300위와 오늘 거래대금 100위") + " 안에서 찾고 1~2분쯤 걸려요. 마지막으로 장이 끝난 날 기준이에요.")
+    if st.button("찾기", key=f"{me}_go", type="primary"):
+        client = ready_client()
+        if client:
+            bar = st.progress(0.0, "종목을 고르는 중...")
+            live = (client.us_rank("amount") if us else client.by_amount())[:100]
+            todo = {x["code"]: x["name"] for x in live}
+            if not us:
+                try:
+                    names = {c: n for n, c in load_codes().items()}
+                except Exception:
+                    names = {}
+                todo = {**{c: names[c] for c in TOP300.split() if c in names}, **todo}
+            found, miss, now = [], 0, {x["code"]: x for x in live}
+            for i, (code, name) in enumerate(todo.items()):
+                bar.progress((i + 1) / len(todo), f"{name} ({i + 1}/{len(todo)})")
+                rows = share_chart(client, code)
+                if not rows:
+                    miss += 1
+                    continue
+                y = cross_one(rows)
+                if y and y["below"] >= 5:
+                    z = light_one(long_chart(client, code) or rows) or {}
+                    last = now.get(code) or {"price": rows[-1]["close"], "pct": (rows[-1]["close"] / rows[-2]["close"] - 1) * 100}
+                    found.append({**y, "code": code, "name": name, "price": last["price"], "pct": last["pct"], "lamp": z.get("lamp"), "one": bool(z.get("one"))})
+                if code not in now:
+                    time.sleep(0.04)
+            bar.empty()
+            if todo:
+                share_box()[me] = (found, f"{dt.now(KST):%m월 %d일 %H:%M}", len(todo) - miss)
+            else:
+                nothing(client)
+    got = share_box().get(me)
+    if not got:
+        return
+    need = st.pills("뚫기 전에 선 아래에 있던 날", [5, 10, 20, 40], default=10, key=f"{me}_n", format_func=lambda n: f"{n}일 넘게") or 10
+    rows = [dict(x) for x in got[0] if x["below"] >= need]
+    for x in rows:
+        sign = "" if x["lamp"] is None else f"{LAMPS[x['lamp']]} 종합 {'켜짐' if x['one'] else '꺼짐'} · "
+        x["sub"] = sign + f"선 아래 {x['below']}일{'+' if x['long'] else ''} 만에"
+        x["sub2"] = f"선보다 {x['over']:+.1f}%" + (f" · 뚫은 날 거래량 {x['push']:.1f}배" if x["push"] is not None else "")
+    st.markdown(f"**{got[2]}종목에서 {len(rows)}개를 찾았어요** ({got[1]})")
+    order = lambda x: (not x["one"], -(x["lamp"] or 0), -x["below"])
+    for title, part in (("🆕 마지막 장에 처음 뚫음", [x for x in rows if x["age"] == 1]), ("1~2일 전에 뚫고 아직 선 위", [x for x in rows if x["age"] > 1])):
+        part = sorted(part, key=order)
+        st.markdown(f"##### {title} ({len(part)})")
+        if part:
+            result_cards(f"{me}_{'new' if title[0] == '🆕' else 'old'}", part, 60)
+    st.info("**뚫은 것만으로는 살 까닭이 되지 않았어요.** 2017~2026년 국내 300위 안에서 20일 뒤 평균이 아무 날이나 산 것과 비슷했고, 다시 선 아래로 내려올 때 팔면 네 번 중 세 번은 손실이었어요. 관심종목에 넣어 두고 **종합이 켜지는지** 지켜보는 목록으로 쓰세요." + (" 미국 주식으로는 시험하지 않았어요." if us else ""))
+
 def light_view(us=False):
     """시장 신호등과 종목 신호등"""
     client = ready_client()
@@ -3546,12 +3623,15 @@ def light_view(us=False):
 @st.fragment
 def eum_tab(us=False):
     me = "ueum" if us else "eum"
-    way = st.pills("찾는 방법", ["강한 추세", "신호등", "전체 찾기"] if us else ["강한 추세", "신호등", "신호 기록", "전체 찾기"], default="강한 추세", key=f"{me}_way", label_visibility="collapsed") or "강한 추세"
+    way = st.pills("찾는 방법", ["강한 추세", "신호등", "종합선 돌파", "전체 찾기"] if us else ["강한 추세", "신호등", "종합선 돌파", "신호 기록", "전체 찾기"], default="강한 추세", key=f"{me}_way", label_visibility="collapsed") or "강한 추세"
     if way == "강한 추세":
         strong_view(us)
         return
     if way == "신호등":
         light_view(us)
+        return
+    if way == "종합선 돌파":
+        cross_view(us)
         return
     if way == "신호 기록":
         sign_view()
