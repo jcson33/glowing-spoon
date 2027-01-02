@@ -4913,7 +4913,7 @@ def my_stocks_tab():
     way_button(False)
     change_password()
 
-MENU = ["내 주식", "관심종목", "실시간 조회", "수급", "BB3+MACD", "음양", "신음양", "급등", "거래대금"]
+MENU = ["관심종목", "내 주식", "실시간 조회", "수급", "BB3+MACD", "음양", "신음양", "급등", "거래대금"]
 
 @st.cache_resource
 def name_box(us):
@@ -5269,9 +5269,9 @@ def country(us):
     with keyed(f"menu_{where}"):
         key = f"menu_pick_{where}"
         def keep():  # 고른 메뉴를 다시 눌러도 꺼지지 않게
-            st.session_state[key] = st.session_state[key] or st.session_state.get(key + "_was", MENU[0])
+            st.session_state[key] = st.session_state[key] or st.session_state.get(key + "_was", "내 주식")
             st.session_state[key + "_was"] = st.session_state[key]
-        pick = st.pills("메뉴", [m for m in MENU if m != "수급" or not us], default=MENU[0], key=key, label_visibility="collapsed", on_change=keep)
+        pick = st.pills("메뉴", [m for m in MENU if m != "수급" or not us], default="내 주식", key=key, label_visibility="collapsed", on_change=keep)
     search_box(us)
     if pick == "관심종목":
         watch_tab(us)
