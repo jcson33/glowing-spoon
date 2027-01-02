@@ -2384,7 +2384,7 @@ def draw_chart(row, where="my", token=""):
     money = lambda v: f"${v:,.2f}" if usd else f"{v:,.0f}원"
     key = hashlib.md5(f"{where}_{row['code']}".encode()).hexdigest()[:10]
     avg = round(float(row.get("avg") or 0), 4 if usd else 0)
-    frame(CHART_PAGE.replace("__KEY__", key).replace("__AVG__", f"{avg:.4f}").replace("__DEC__", "2" if usd else "0").replace("__MODE__", "g" if "light" in where else "y" if where in ("yang", "uyang") else "n" if where in ("eum", "ueum") else "b" if where in ("bb3", "ubb3", "bb3b", "ubb3b") else "").replace("__TOK__", token), 706)
+    frame(CHART_PAGE.replace("__KEY__", key).replace("__AVG__", f"{avg:.4f}").replace("__DEC__", "2" if usd else "0").replace("__MODE__", "a" if "light" in where and where.endswith(("_see", "_one")) else "g" if "light" in where else "y" if where in ("yang", "uyang") else "n" if where in ("eum", "ueum") else "b" if where in ("bb3", "ubb3", "bb3b", "ubb3b") else "").replace("__TOK__", token), 706)
     chart_feed(row["code"], key)
     tip = ("분봉은 한국 시간이에요. " if usd else "") + "음양의 황금색 화살표는 양선이 음선을 위로 통과한 날이에요. BB3와 신음양의 빨강 화살표는 MACD 골든크로스, 신음양의 초록 화살표는 주가가 25일 전 볼린저 상한선(18일)을 위(▲)나 아래(▼)로 통과한 날이에요. 가자의 선은 올라가는 동안 초록, 내려가는 동안 빨강이고, 화살표는 색이 바뀐 날이에요. 그 아래 막대는 3중 EMA 오실레이터로, 0보다 크면 오름세예요. 추세는 같은 선을 13일 오른쪽으로 옮긴 것이라 앞으로 13일의 선까지 미리 나와요. 추세의 노랑 ▲는 진입 타점(먼저달려가 과열로 막 들어가고, 주가가 선 위이고, 신호등이 초록), 파랑 ▼는 신호등이 빨강으로 바뀐 날이에요. 종합은 신호등이 초록이고 음양도 켜지면 노랑 ▲로 켜지고, 신호등이 빨강이 되면 파랑 ▼로 꺼져요. 켜진 동안 선이 초록이에요. 시장이 120일 평균 위인지는 신음양의 신호등에서 봐 주세요. 오늘 색은 장이 끝나야 정해져요. 두 손가락으로 벌리면 커지고, 옆으로 밀면 예전 차트가 나와요."
     if sig is None or df["signal"].isna().all():
@@ -3295,7 +3295,7 @@ def light_one(rows):
     k = len(lamp) - 1
     while k > 40 and lamp[k - 1] == lamp[-1]:
         k -= 1
-    return {"lamp": int(lamp[-1]), "since": None if k == 40 else len(lamp) - k, "turn": rows[k]["date"], "osc": float(osc.iloc[-1]), "hit": hit, "one": bool(one), "one_days": one_days, "line": float(x.iloc[-14]), "price": float(close.iloc[-1]),
+    return {"lamp": int(lamp[-1]), "since": None if k == 40 else len(lamp) - k, "turn": rows[k]["date"], "osc": float(osc.iloc[-1]), "hit": hit, "above": bool(above[-1]), "one": bool(one), "one_days": one_days, "line": float(x.iloc[-14]), "price": float(close.iloc[-1]),
             "pct": float(close.iloc[-1] / close.iloc[-2] - 1) * 100}
 
 LAMPS = ("🔴", "🟡", "🟢")
@@ -3304,9 +3304,49 @@ def light_text(y):
     ago = "오래전부터" if y["since"] is None else f"{int(y['turn'][4:6])}/{int(y['turn'][6:])}부터 {y['since']}일째"
     return f"{LAMPS[y['lamp']]} {ago} · 종합 " + (f"{'켜짐' if y['one'] else '꺼짐'} {y['one_days']}일째" if y["one_days"] else "자료 부족")
 
+def light_word(y, calm):
+    """종합 신호를 한마디로: (제목, 설명)"""
+    if not y["one_days"]:
+        return "자료 부족", "상장한 지 얼마 안 돼 아직 판단할 수 없어요."
+    if y["one"] and y["one_days"] <= 3:
+        return ("⭐ 막 켜졌어요", "규칙대로면 사는 자리예요.") if calm else ("⭐ 막 켜졌지만 시장이 약해요", "시장이 120일 평균 아래라 규칙대로면 새로 사지 않아요.")
+    if y["one"]:
+        return f"켜진 지 {y['one_days']}일째", "가지고 있으면 그대로 두는 자리예요. 새로 사기에는 늦었어요."
+    if y["lamp"] == 0:
+        return "꺼짐", "신호등이 빨강이라 규칙대로면 가지고 있지 않는 자리예요."
+    return "꺼짐", "신호등이 초록이고 음양도 켜지면 사는 자리가 돼요." if y["lamp"] != 2 and not y["above"] else "신호등은 초록이지만 음양이 아직 꺼져 있어요." if y["lamp"] == 2 else "음양은 켜졌고, 신호등이 초록이 되면 사는 자리가 돼요."
+
+def light_find(us, calm):
+    """종목 이름으로 찾아 종합 신호 보기"""
+    me, names = "ulight_see" if us else "light_see", search_names(us)
+    if not names:
+        st.selectbox("종목 검색", [], index=None, placeholder="🔍 종목 이름을 준비하는 중이에요", disabled=True, key=f"{me}_wait", label_visibility="collapsed")
+        return
+    text = st.selectbox("종목 검색", names, index=None, placeholder="🔍 종목 이름이나 코드 (예: " + ("엔비디아)" if us else "삼성전자)"), key=f"{me}_text", label_visibility="collapsed")
+    if not text:
+        return
+    code, name = search_code(us, text)
+    client = ready_client()
+    if not client:
+        return
+    with st.spinner(f"{name} 신호를 보는 중..."):
+        y = light_one(share_chart(client, code) or [])
+    if not y:
+        st.warning(f"{name}은(는) 상장한 지 얼마 안 됐거나 차트를 받지 못했어요.")
+        return
+    title, why = light_word(y, calm)
+    dot = lambda c, t: f"<span style='display:inline-block;width:13px;height:13px;border-radius:50%;background:{c};margin-right:6px;vertical-align:-1px'></span>{t}"
+    st.markdown(f"<div style='border:1px solid rgba(128,128,128,.35);border-radius:16px;padding:16px;margin:4px 0'><div style='font-size:14px;opacity:.8'>{html.escape(name)} 종합 신호</div>"
+                f"<div style='font-size:22px;font-weight:700;margin:2px 0'>{title}</div><div style='font-size:15px'>{why}</div>"
+                f"<div style='display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;margin-top:12px'><span>{dot(('#e5383b', '#e0a100', '#12a838')[y['lamp']], '신호등 ' + ('빨강', '노랑', '초록')[y['lamp']])}</span>"
+                f"<span>{dot('#12a838' if y['above'] else '#e5383b', '음양 ' + ('켜짐' if y['above'] else '꺼짐'))}</span><span>{dot('#12a838' if calm else '#e5383b', '시장 ' + ('120일 위' if calm else '120일 아래'))}</span></div></div>", unsafe_allow_html=True)
+    result_cards(me, [{**y, "code": code, "name": name, "sub": "마지막으로 장이 끝난 날 기준. 누르면 종합 차트가 나와요"}])
+
 def light_stocks(us, client, calm):
     """내 종목의 신호등과, 막 초록이 켜진 종목 찾기"""
     me = "ulight" if us else "light"
+    st.markdown("##### 종목 검색")
+    st.fragment(light_find, run_every=None if search_names(us) else 4)(us, calm)
     if st.session_state.get("my_ok") != login_box()["round"]:
         st.caption("내 주식에서 비밀번호를 넣으면 내 종목의 신호등도 여기에 나와요.")
     else:
