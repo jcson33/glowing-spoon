@@ -2386,7 +2386,7 @@ def draw_chart(row, where="my", token=""):
     avg = round(float(row.get("avg") or 0), 4 if usd else 0)
     frame(CHART_PAGE.replace("__KEY__", key).replace("__AVG__", f"{avg:.4f}").replace("__DEC__", "2" if usd else "0").replace("__MODE__", "g" if "light" in where else "y" if where in ("yang", "uyang") else "n" if where in ("eum", "ueum") else "b" if where in ("bb3", "ubb3", "bb3b", "ubb3b") else "").replace("__TOK__", token), 706)
     chart_feed(row["code"], key)
-    tip = ("분봉은 한국 시간이에요. " if usd else "") + "음양의 황금색 화살표는 양선이 음선을 위로 통과한 날이에요. BB3와 신음양의 빨강 화살표는 MACD 골든크로스, 신음양의 초록 화살표는 주가가 25일 전 볼린저 상한선(18일)을 위(▲)나 아래(▼)로 통과한 날이에요. 가자의 선은 올라가는 동안 초록, 내려가는 동안 빨강이고, 화살표는 색이 바뀐 날이에요. 그 아래 막대는 3중 EMA 오실레이터로, 0보다 크면 오름세예요. 추세는 같은 선을 13일 오른쪽으로 옮긴 것이라 앞으로 13일의 선까지 미리 나와요. 오늘 색은 장이 끝나야 정해져요. 두 손가락으로 벌리면 커지고, 옆으로 밀면 예전 차트가 나와요."
+    tip = ("분봉은 한국 시간이에요. " if usd else "") + "음양의 황금색 화살표는 양선이 음선을 위로 통과한 날이에요. BB3와 신음양의 빨강 화살표는 MACD 골든크로스, 신음양의 초록 화살표는 주가가 25일 전 볼린저 상한선(18일)을 위(▲)나 아래(▼)로 통과한 날이에요. 가자의 선은 올라가는 동안 초록, 내려가는 동안 빨강이고, 화살표는 색이 바뀐 날이에요. 그 아래 막대는 3중 EMA 오실레이터로, 0보다 크면 오름세예요. 추세는 같은 선을 13일 오른쪽으로 옮긴 것이라 앞으로 13일의 선까지 미리 나와요. 추세의 노랑 ▲는 진입 타점(먼저달려가 과열로 막 들어가고, 주가가 선 위이고, 신호등이 초록), 파랑 ▼는 신호등이 빨강으로 바뀐 날이에요. 오늘 색은 장이 끝나야 정해져요. 두 손가락으로 벌리면 커지고, 옆으로 밀면 예전 차트가 나와요."
     if sig is None or df["signal"].isna().all():
         st.caption(f"상장한 지 얼마 안 돼 가격이 {len(df)}일 치뿐이라 BB3와 MACD는 아직 다 나오지 않아요. {tip}")
         return
@@ -2421,7 +2421,7 @@ async function awake(on){try{if(on&&!lock){lock=1;lock=await navigator.wakeLock.
 function tick(){clearTimeout(ticking);if(auto)ticking=setTimeout(()=>{const b=nextB();if(auto&&b)b.click()},auto*1000)}
 function slot(){$('a').hidden=!auto;$('s').hidden=!!auto||!nextB()}
 function setAuto(v){auto=v;clearTimeout(ticking);const b=$('a');b.className='on';b.textContent=`■ ${v}초`;b.setAttribute('aria-label','돌려보기 멈춤');$('s').value='0';slot();awake(v);mark();if(v&&bars.length)tick()}
-let mode='__MODE__',ups=[],goU=[],goD=[],hopU=[],hopD=[],gold=[],dead=[],cuts=[],unit='d',raw=[],mins=[],quarter=[],bars=[],by={},seen='',chart,S={},range=120,held=120,dark=null,old=0;
+let mode='__MODE__',ups=[],goU=[],goD=[],hit=[],out=[],hopU=[],hopD=[],gold=[],dead=[],cuts=[],unit='d',raw=[],mins=[],quarter=[],bars=[],by={},seen='',chart,S={},range=120,held=120,dark=null,old=0;
 const read=c=>{const e=[...P.querySelectorAll('.'+c+KEY)].pop();return e?e.textContent.trim():''};
 const parse=t=>t.split(';').filter(Boolean).map(x=>{const [d,o,h,l,c,v]=x.split(',');return {time:d.length>6?Date.UTC(2000+ +d.slice(0,2),d.slice(2,4)-1,+d.slice(4,6),+d.slice(6,8),+d.slice(8,10))/1000:iso(d),open:+o,high:+h,low:+l,close:+c,v:+v}});
 const day=()=>'nqh'.includes(unit),group=()=>{if(unit==='n')return mins;if(unit==='q')return quarter;if(unit==='h'){const o=[];let k=-1;for(const b of quarter){const q=Math.floor(b.time/3600);if(q!==k){k=q;o.push({...b,time:q*3600})}else{const a=o[o.length-1];a.high=Math.max(a.high,b.high);a.low=Math.min(a.low,b.low);a.close=b.close;a.v+=b.v}}return o}if(unit==='d')return raw;const out=[];let k='';for(const b of raw){const d=new Date(b.time+'T00:00:00Z'),q=unit==='m'?b.time.slice(0,7):Math.floor((d/864e5+3)/7)+'';
@@ -2444,6 +2444,8 @@ function calc(){bars=group();by={};const c=bars.map(b=>b.close),e1=ema(c,12),e2=
   const hl=(i,n)=>{let h=-1/0,l=1/0;for(let j=i-n+1;j<=i;j++){h=Math.max(h,bars[j].high);l=Math.min(l,bars[j].low)}return [h,l]};let D=null;
   bars.forEach((b,i)=>{b.wr=b.dal=b.ryeo=null;if(i>=13){const [h,l]=hl(i,14);b.wr=h>l?(b.close-h)/(h-l)*100:-50}if(i>=11){const [h,l]=hl(i,12);b.p=b.close-l;b.q=h-l}
     if(i>=15){let x=0,y=0;for(let j=i-4;j<=i;j++){x+=bars[j].p;y+=bars[j].q}b.dal=y>0?x/y*100:50;D=D==null?b.dal:D+(b.dal-D)/3;b.ryeo=D}});
+  // 진입 타점: 먼저달려가 과열(-20 위)로 막 들어가고, 주가가 추세선 위이고, 오실레이터가 초록 신호. 팔 자리: 오실레이터가 0 아래로
+  hit=bars.filter((b,i)=>i&&b.tr!=null&&b.wr!=null&&bars[i-1].wr!=null&&b.wr>=-20&&bars[i-1].wr<-20&&b.close>b.tr&&b.tx>0&&b.tx>b.ts);out=bars.filter((b,i)=>i&&b.tx!=null&&bars[i-1].tx!=null&&b.tx<=0&&bars[i-1].tx>0);
   const over=(b,i)=>i&&b.macd!=null&&bars[i-1].macd!=null;gold=bars.filter((b,i)=>over(b,i)&&b.macd>b.sig&&bars[i-1].macd<=bars[i-1].sig);dead=bars.filter((b,i)=>over(b,i)&&b.macd<b.sig&&bars[i-1].macd>=bars[i-1].sig)}
 const when=t=>{if(typeof t!=='number')return t.replaceAll('-','.');const d=new Date(t*1000).toISOString();return d.slice(2,10).replaceAll('-','.')+' '+d.slice(11,16)};
 const RN={n:[[130,'1일'],[390,'3일'],[0,'전체']],q:[[80,'3일'],[132,'5일'],[0,'전체']],h:[[36,'5일'],[72,'10일'],[0,'전체']],d:[[60,'3달'],[120,'6달'],[250,'1년'],[750,'3년'],[0,'전체']]};
@@ -2457,7 +2459,7 @@ const vol=v=>v>=1e8?(v/1e8).toFixed(1)+'억':v>=1e4?(v/1e4).toFixed(1)+'만':Mat
 function key(){for(const b of $('k').children)b.classList.toggle('on',b.dataset.k===mode)}
 function legend(b){b=b||bars[bars.length-1];if(!b){$('t').textContent=day()?'분봉을 불러오는 중이에요. 몇 초만 기다려 주세요.':'';for(let i=0;i<4;i++)$('n'+i).innerHTML='';return}const i=bars.indexOf(b),p=i>0?bars[i-1].close:b.open,r=(b.close/p-1)*100,x=(c,t,v)=>`<span style="color:${c}">${t}${v==null?'':' '+v}</span>`,f=v=>v==null?null:fmt(v),g=v=>v==null?null:v.toFixed(1);
   $('t').innerHTML=`<b>${fmt(b.close)}</b> <span style="color:${r>0?RED:r<0?BLUE:'inherit'};font-weight:700">${r>0?'+':''}${r.toFixed(2)}%</span> ${when(b.time).slice(typeof b.time==='number'?0:2)}<br>시 ${fmt(b.open)} 고 ${fmt(b.high)} 저 ${fmt(b.low)} 거래 ${vol(b.v)}`;
-  $('n0').innerHTML=mode==='t'?x(MAC,'추세 12',f(b.tr))+(b.tr==null?'':b.close>b.tr?x(RED,'주가가 선 위'):x(BLUE,'주가가 선 아래')):mode==='g'?(b.go==null?x('var(--s)','가자'):x(b.gd>0?GREEN:RED,'가자',f(b.go))+x(b.gd>0?GREEN:RED,`${b.gd>0?'오름':'내림'} ${b.gn}${{d:'일',w:'주',m:'달'}[unit]||'칸'}째`)):mode==='n'?x('var(--i)','음',f(b.f))+x(PINK,'양',f(b.s))+(spot(i)?x(...spot(i)):''):mode==='y'?x(YANG,'양',f(b.y))+x(EUM,'음',f(b.e)):x('#1fa971','BB3 하단',f(b.lo))+x('#f59e0b','5선')+x('#94a3b8','20선');
+  $('n0').innerHTML=mode==='t'?x(MAC,'추세 12',f(b.tr))+(b.tr==null?'':b.close>b.tr?x(RED,'주가가 선 위'):x(BLUE,'주가가 선 아래'))+(hit.includes(b)?x(GOLD,'▲ 진입 타점'):out.includes(b)?x(BLUE,'▼ 팔 자리'):''):mode==='g'?(b.go==null?x('var(--s)','가자'):x(b.gd>0?GREEN:RED,'가자',f(b.go))+x(b.gd>0?GREEN:RED,`${b.gd>0?'오름':'내림'} ${b.gn}${{d:'일',w:'주',m:'달'}[unit]||'칸'}째`)):mode==='n'?x('var(--i)','음',f(b.f))+x(PINK,'양',f(b.s))+(spot(i)?x(...spot(i)):''):mode==='y'?x(YANG,'양',f(b.y))+x(EUM,'음',f(b.e)):x('#1fa971','BB3 하단',f(b.lo))+x('#f59e0b','5선')+x('#94a3b8','20선');
   $('n1').innerHTML=mode==='g'?(b.tx==null?x('var(--s)','3중 EMA 오실레이터 12'):x(b.tu?GREEN:RED,'오실레이터 12',b.tx.toFixed(2))+x(SIG,'시그널',b.ts.toFixed(2))+(b.tx<=0?x(RED,'● 빨강 신호'):b.tx>b.ts?x(GREEN,'● 초록 신호'):x(GOLD,'● 노랑 신호'))):mode!=='b'?'':x(MAC,'MACD',f(b.macd))+x(SIG,'시그널',f(b.sig));$('n2').innerHTML=mode!=='b'&&mode!=='g'?x(YANG,'먼저달려 14',g(b.wr)):'';$('n3').innerHTML=mode!=='b'&&mode!=='g'?x(YANG,'달',g(b.dal))+x(EUM,'려',g(b.ryeo)):''}
 // 칸마다 이름표를 그 칸의 왼쪽 위에 둠
 function place(){let y=0;const id=mode!=='b'&&mode!=='g'?[0,2,3]:[0,1];chart.panes().forEach((p,i)=>{$('n'+id[i]).style.top=y+3+'px';y+=p.getHeight()+1})}
@@ -2499,7 +2501,7 @@ function build(){if(chart)chart.remove();S={};const Y=mode!=='b',N=mode==='n',T=
   const arrows=(ser,list)=>({paneViews:()=>[{zOrder:()=>'top',renderer:()=>({draw:t=>t.useMediaCoordinateSpace(q=>{const c=q.context,ts=chart.timeScale();c.save();
     for(const [bs,col,z,up,at,off] of list())for(const b of bs){const x=ts.timeToCoordinate(b.time);if(x===null||x<-9||x>q.mediaSize.width+9)continue;const y0=ser.priceToCoordinate(at(b));if(y0===null)continue;
       const h=up?1:-1,y=up?Math.min(y0+4+(off?off(b):0),q.mediaSize.height-z*2.2):Math.max(y0-4,z*2.2);c.fillStyle=col;c.beginPath();c.moveTo(x,y);c.lineTo(x+z,y+h*z);c.lineTo(x+z*.45,y+h*z);c.lineTo(x+z*.45,y+h*z*2);c.lineTo(x-z*.45,y+h*z*2);c.lineTo(x-z*.45,y+h*z);c.lineTo(x-z,y+h*z);c.closePath();c.fill()}c.restore()})})}]});
-  S.k.attachPrimitive(arrows(S.k,()=>mode==='t'?[]:mode==='g'?[[goU,GREEN,5.5,true,b=>b.low],[goD,RED,5.5,false,b=>b.high]]:[Y&&!N?[ups,GOLD,6,true,b=>b.low]:[gold,RED,4.5,true,b=>b.low],...(N?[[hopU,GREEN,4.5,true,b=>b.low,b=>gold.includes(b)?11:0],[hopD,GREEN,4.5,false,b=>b.high]]:[])]));
+  S.k.attachPrimitive(arrows(S.k,()=>mode==='t'?[[hit,GOLD,6.5,true,b=>b.low],[out,BLUE,5.5,false,b=>b.high]]:mode==='g'?[[goU,GREEN,5.5,true,b=>b.low],[goD,RED,5.5,false,b=>b.high]]:[Y&&!N?[ups,GOLD,6,true,b=>b.low]:[gold,RED,4.5,true,b=>b.low],...(N?[[hopU,GREEN,4.5,true,b=>b.low,b=>gold.includes(b)?11:0],[hopD,GREEN,4.5,false,b=>b.high]]:[])]));
   if(!Y)S.macd.attachPrimitive(arrows(S.macd,()=>[[gold,RED,3,true,b=>Math.min(b.macd,b.sig)],[dead,BLUE,3,false,b=>Math.max(b.macd,b.sig)]]));
   // 날(일봉은 달, 주봉과 월봉은 해)이 바뀌는 곳에 세로선. 너무 촘촘해지면 건너뜀
   const split={paneViews:()=>[{zOrder:()=>'bottom',renderer:()=>({draw:t=>t.useBitmapCoordinateSpace(z=>{const g=z.context,ts=chart.timeScale(),half=ts.options().barSpacing/2;let last=-99;g.save();g.setLineDash([4*z.horizontalPixelRatio,4*z.horizontalPixelRatio]);g.strokeStyle=dark?'#3a414b':'#cfd1d4';g.lineWidth=Math.max(1,Math.floor(z.horizontalPixelRatio));
@@ -3280,10 +3282,13 @@ def light_one(rows):
     osc = (x.pct_change() * 100).fillna(0)
     sig = osc.ewm(span=9, adjust=False).mean()
     lamp = np.where(osc <= 0, 0, np.where(osc > sig, 2, 1))
+    top, low = (pd.Series([r[k] for r in rows], dtype=float).rolling(14).agg(f) for k, f in (("high", "max"), ("low", "min")))
+    run = ((close - top) / (top - low).where(top > low) * 100).fillna(-50)  # 먼저달려 14
+    hit = bool(run.iloc[-1] >= -20 and run.iloc[-2] < -20 and close.iloc[-1] > x.iloc[-14] and lamp[-1] == 2)
     k = len(lamp) - 1
     while k > 40 and lamp[k - 1] == lamp[-1]:
         k -= 1
-    return {"lamp": int(lamp[-1]), "since": None if k == 40 else len(lamp) - k, "turn": rows[k]["date"], "osc": float(osc.iloc[-1]), "price": float(close.iloc[-1]),
+    return {"lamp": int(lamp[-1]), "since": None if k == 40 else len(lamp) - k, "turn": rows[k]["date"], "osc": float(osc.iloc[-1]), "hit": hit, "line": float(x.iloc[-14]), "price": float(close.iloc[-1]),
             "pct": float(close.iloc[-1] / close.iloc[-2] - 1) * 100}
 
 LAMPS = ("🔴", "🟡", "🟢")
@@ -3319,24 +3324,30 @@ def light_stocks(us, client, calm):
                     result_cards(f"{me}_my{lamp}", part, 60)
             if len(rows) < len(mine):
                 st.caption(f"상장한 지 얼마 안 됐거나 차트를 못 받은 {len(mine) - len(rows)}종목은 뺐어요.")
-    st.markdown("##### 막 초록이 켜진 종목")
+    st.markdown("##### 진입 타점 찾기")
+    st.caption("🎯 타점은 먼저달려가 과열로 막 들어가고, 주가가 추세선 위이고, 신호등이 초록인 종목이에요. 마지막으로 장이 끝난 날 기준이에요.")
     if st.button("찾기 (거래대금 100위 안)", key=f"{me}_go", type="primary"):
         bar = st.progress(0.0, "거래대금 상위 종목을 고르는 중...")
         top, found = (client.us_rank("amount") if us else client.by_amount())[:100], []
         for i, x in enumerate(top):
             bar.progress((i + 1) / len(top), f"{x['name']} ({i + 1}/{len(top)})")
             y = light_one(share_chart(client, x["code"]) or [])
-            if y and y["lamp"] == 2 and y["since"] and y["since"] <= 3:
+            if y and y["lamp"] == 2 and (y["hit"] or y["since"] and y["since"] <= 3):
                 found.append({**x, **y, "price": x["price"], "pct": x["pct"], "sub": f"거래대금 {i + 1}위 · {light_text(y)}"})
         bar.empty()
         if top:
-            st.session_state[f"{me}_found"] = (sorted(found, key=lambda x: x["since"]), f"{dt.now(KST):%m월 %d일 %H:%M}")
+            st.session_state[f"{me}_found"] = (sorted(found, key=lambda x: x["since"] or 999), f"{dt.now(KST):%m월 %d일 %H:%M}")
         else:
             nothing(client)
     got = st.session_state.get(f"{me}_found")
     if got:
-        st.caption(f"{got[1]}, 3일 안에 초록이 된 {len(got[0])}종목" + ("" if calm else ". 지금은 시장이 120일선 아래라 규칙대로면 새로 사지 않는 때예요."))
-        result_cards(f"{me}_new", got[0], 40)
+        hits, fresh = [x for x in got[0] if x["hit"]], [x for x in got[0] if not x["hit"]]
+        if not calm:
+            st.warning("지금은 시장이 120일 평균 아래라 규칙대로면 새로 사지 않는 때예요.")
+        st.markdown(f"**🎯 타점이 나온 종목 {len(hits)}개** ({got[1]})")
+        result_cards(f"{me}_hit", hits, 40)
+        st.markdown(f"**🟢 3일 안에 초록이 된 종목 {len(fresh)}개**")
+        result_cards(f"{me}_new", fresh, 40)
 
 def light_view(us=False):
     """시장 신호등과 종목 신호등"""
